@@ -1,0 +1,25 @@
+# Ambiente e segredos
+.env
+.venv/
+venv/
+
+# Dados de execução
+data/
+logs/
+*.db
+*.db-journal
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Editor
+.vscode/
+.idea/

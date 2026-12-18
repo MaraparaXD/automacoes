@@ -1,0 +1,138 @@
+# Mensagens ao cliente. Para personalizar, copie este arquivo e aponte
+# MESSAGE_TEMPLATES_FILE para a cópia; chaves omitidas mantêm o texto padrão.
+#
+# Campos: {saudacao} {empresa} {cliente} {hostname} {horario_queda} {total_hosts} {lista_hosts}
+#         {horario_normalizacao} (somente em [recovery])
+
+# Uma mensagem por host, conforme o tipo.
+[host]
+GENERIC = """
+{saudacao}, tudo bem?
+
+Aqui é a equipe de monitoramento da {empresa}.
+
+Identificamos que o monitoramento perdeu comunicação com o servidor {hostname} desde as {horario_queda}.
+
+Poderiam verificar, por gentileza, se o equipamento está ligado e se houve alguma queda de energia, oscilação de internet ou manutenção nesse período?"""
+
+APPLICATION_SERVER = """
+{saudacao}, tudo bem?
+
+Aqui é a equipe de monitoramento da {empresa}.
+
+Identificamos que o monitoramento perdeu comunicação com o servidor de aplicação {hostname} desde as {horario_queda}. Os sistemas hospedados nele podem estar indisponíveis.
+
+Poderiam verificar, por gentileza, se o equipamento está ligado e se houve alguma queda de energia, oscilação de internet ou manutenção nesse período?"""
+
+DATABASE_SERVER = """
+{saudacao}, tudo bem?
+
+Aqui é a equipe de monitoramento da {empresa}.
+
+Identificamos que o monitoramento perdeu comunicação com o servidor de banco de dados {hostname} desde as {horario_queda}. Os sistemas que dependem desse banco podem estar indisponíveis.
+
+Poderiam verificar, por gentileza, se o equipamento está ligado e se houve alguma queda de energia ou manutenção? Caso ele esteja desligado, pedimos que nos avisem antes de religá-lo."""
+
+FIREWALL = """
+{saudacao}, tudo bem?
+
+Aqui é a equipe de monitoramento da {empresa}.
+
+Identificamos que o monitoramento perdeu comunicação com o firewall {hostname} desde as {horario_queda}. O acesso à internet e à VPN no local pode estar comprometido.
+
+Poderiam verificar, por gentileza, se o equipamento está ligado, se a internet está funcionando e se houve alguma queda de energia ou manutenção nesse período?"""
+
+MONITORING_SERVER = """
+{saudacao}, tudo bem?
+
+Aqui é a equipe de monitoramento da {empresa}.
+
+Identificamos que perdemos comunicação com o servidor de monitoramento {hostname} desde as {horario_queda}. Enquanto ele estiver indisponível, o acompanhamento dos demais equipamentos do local fica prejudicado.
+
+Poderiam verificar, por gentileza, se o equipamento está ligado e se houve alguma queda de energia, oscilação de internet ou manutenção nesse período?"""
+
+CONTINGENCY_SERVER = """
+{saudacao}, tudo bem?
+
+Aqui é a equipe de monitoramento da {empresa}.
+
+Identificamos que o monitoramento perdeu comunicação com o servidor de contingência {hostname} desde as {horario_queda}. O ambiente principal não é afetado diretamente, mas a contingência pode não estar disponível em caso de necessidade.
+
+Poderiam verificar, por gentileza, se o equipamento está ligado e se houve alguma manutenção nesse período?"""
+
+NETWORK_DEVICE = """
+{saudacao}, tudo bem?
+
+Aqui é a equipe de monitoramento da {empresa}.
+
+Identificamos que o monitoramento perdeu comunicação com o equipamento de rede {hostname} desde as {horario_queda}.
+
+Poderiam verificar, por gentileza, se o equipamento está ligado, se os cabos estão conectados e se houve alguma queda de energia ou manutenção nesse período?"""
+
+# Uma única mensagem para várias quedas com a mesma causa provável.
+[consolidated]
+VPN = """
+{saudacao}, tudo bem?
+
+Aqui é a equipe de monitoramento da {empresa}.
+
+Identificamos que a VPN de {cliente} está indisponível desde as {horario_queda}. Com isso, perdemos comunicação com {total_hosts}:
+
+{lista_hosts}
+
+Poderiam verificar, por gentileza, se houve alguma queda de energia, oscilação de internet ou manutenção no local nesse período?"""
+
+GATEWAY = """
+{saudacao}, tudo bem?
+
+Aqui é a equipe de monitoramento da {empresa}.
+
+Identificamos que o firewall {hostname} está indisponível desde as {horario_queda}. Com isso, perdemos comunicação com {total_hosts}:
+
+{lista_hosts}
+
+Poderiam verificar, por gentileza, se o firewall está ligado e se houve alguma queda de energia, oscilação de internet ou manutenção nesse período?"""
+
+PARENT = """
+{saudacao}, tudo bem?
+
+Aqui é a equipe de monitoramento da {empresa}.
+
+Identificamos que o equipamento {hostname} está indisponível desde as {horario_queda}. Com isso, perdemos comunicação com {total_hosts}:
+
+{lista_hosts}
+
+Poderiam verificar, por gentileza, se o equipamento {hostname} está ligado e se houve alguma queda de energia ou manutenção nesse período?"""
+
+MASS_OUTAGE = """
+{saudacao}, tudo bem?
+
+Aqui é a equipe de monitoramento da {empresa}.
+
+Identificamos que, desde as {horario_queda}, perdemos comunicação com {total_hosts}:
+
+{lista_hosts}
+
+Poderiam verificar, por gentileza, se houve alguma queda de energia, oscilação de internet ou manutenção no local nesse período?"""
+
+# Aviso de que os hosts do contato voltaram a comunicar. Enviado quando todos normalizam.
+[recovery]
+HOST = """
+{saudacao}, tudo bem?
+
+Aqui é a equipe de monitoramento da {empresa}.
+
+Host voltou a comunicar: o monitoramento restabeleceu a comunicação com {hostname} às {horario_normalizacao}.
+
+Seguimos acompanhando o ambiente. Agradecemos a colaboração!"""
+
+GROUP = """
+{saudacao}, tudo bem?
+
+Aqui é a equipe de monitoramento da {empresa}.
+
+Os hosts voltaram a comunicar. O monitoramento restabeleceu a comunicação com {total_hosts}:
+
+{lista_hosts}
+
+Seguimos acompanhando o ambiente. Agradecemos a colaboração!"""

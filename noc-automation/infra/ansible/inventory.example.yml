@@ -1,0 +1,10 @@
+# Copie para inventory.yml, que não é versionado, e preencha com os dados da sua VPS.
+all:
+  children:
+    vps:
+      hosts:
+        vps-pessoal:
+          ansible_host: 203.0.113.10 # IP de documentação: troque pelo da sua VPS
+          ansible_user: usuario
+          # Chave dedicada à automação, sem passphrase, guardada só no WSL (permissão 600).
+          ansible_ssh_private_key_file: ~/.ssh/noc_ansible_vps

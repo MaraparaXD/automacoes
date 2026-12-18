@@ -1,0 +1,2 @@
+# Scripts usados no Linux e em containers: CRLF os quebraria.
+*.sh text eol=lf

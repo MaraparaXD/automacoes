@@ -1,0 +1,4 @@
+.env
+.build/
+whatsapp.env
+__pycache__/

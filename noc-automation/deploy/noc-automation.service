@@ -1,0 +1,42 @@
+# Exemplo de unidade systemd. Instalação: consulte "Execução como serviço" no README.md.
+[Unit]
+Description=NOC Automation (modo simulação)
+Documentation=file:///opt/noc-automation/README.md
+After=local-fs.target
+
+[Service]
+Type=simple
+User=noc-automation
+Group=noc-automation
+
+# Banco (data/) e logs (logs/) são relativos a este diretório.
+StateDirectory=noc-automation
+WorkingDirectory=/var/lib/noc-automation
+EnvironmentFile=/etc/noc-automation/noc-automation.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/noc-automation/.venv/bin/python -m noc_automation run
+
+# SIGTERM encerra após o ciclo atual e libera a trava.
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=10
+# Código 2 = configuração recusada: reiniciar não resolve.
+RestartPreventExitStatus=2
+
+# Isolamento. Sem rede: a simulação não precisa dela. Rever ao integrar sistemas reais.
+PrivateNetwork=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

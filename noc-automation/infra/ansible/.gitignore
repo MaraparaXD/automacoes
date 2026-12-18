@@ -1,0 +1,6 @@
+.build/
+# Dados da VPS e segredos
+inventory.yml
+local.env
+group_vars/vps/vault.yml
+files/*.pub

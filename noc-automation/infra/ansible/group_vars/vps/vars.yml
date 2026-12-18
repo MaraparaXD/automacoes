@@ -1,0 +1,22 @@
+# Valores sem segredo. Segredos ficam em vault.yml (criptografado) com prefixo vault_.
+ansible_become_password: "{{ vault_become_password }}"
+
+checkmk_version: "2.5.0p24"
+checkmk_site: noc
+checkmk_admin_password: "{{ vault_checkmk_admin_password }}"
+# O Apache do sistema escuta só em localhost; acesso pelo túnel SSH (ver README.md).
+checkmk_http_address: 127.0.0.1
+checkmk_http_port: 8080
+checkmk_monitored_host: vps-pessoal
+# SHA-256 oficiais, de https://download.checkmk.com/stable_downloads.json (18/12/2026).
+checkmk_sha256:
+  noble: 5cc408aba35987b2b50770e86252f109c06ebe1ecc68909fb193dd3fe1117ea1
+  jammy: ae5d5f3e4199dbcdc293fdb4fb69f9fd20301179fc2bbfdfc2d08807664e27d0
+  bookworm: e935ea74a0f0356a45233b74601ce9f92d573db07f503ed594fe8778b82872e5
+  trixie: bf6537f31b1e0b6397adfbd3ad92434eece66beee57beefb0ed18d93bee65a65
+
+noc_source_dir: "{{ playbook_dir }}/../../.."
+noc_install_dir: /opt/noc-automation
+noc_state_dir: /var/lib/noc-automation
+noc_config_dir: /etc/noc-automation
+noc_user: noc-automation

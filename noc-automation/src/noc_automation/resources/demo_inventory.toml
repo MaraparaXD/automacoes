@@ -1,0 +1,313 @@
+# Dados COMPLETAMENTE FICTÍCIOS. Clientes, hosts, telefones e grupos não existem.
+# Os telefones usam o DDD 00, que não é atribuído no Brasil.
+#
+# contact_days: 0 = segunda-feira ... 6 = domingo
+
+[[sites]]
+name = "central"
+alias = "Site central (fictício)"
+
+[[sites]]
+name = "norte"
+alias = "Site norte (fictício)"
+
+[[sites]]
+name = "boreal"
+alias = "Site instalado na Clínica Boreal (fictício)"
+
+# --- Clientes ---------------------------------------------------------------
+
+[[clients]]
+code = "AURORA"
+name = "Rede Aurora Supermercados"
+phone = "+5500900000001"
+group_ref = "grupo-ficticio-aurora-0001"
+preferred_channel = "WHATSAPP_GROUP"
+auto_contact_allowed = true
+has_vpn = true
+
+[[clients]]
+code = "BOREAL"
+name = "Clínica Boreal"
+phone = "+5500900000002"
+auto_contact_allowed = true
+
+[[clients]]
+code = "CEDRO"
+name = "Transportes Cedro"
+phone = "+5500900000003"
+auto_contact_allowed = true
+has_vpn = true
+
+[[clients]]
+code = "DELTA"
+name = "Escola Delta"
+auto_contact_allowed = true
+
+[[clients]]
+code = "ESTRELA"
+name = "Indústria Estrela"
+phone = "+5500900000005"
+group_ref = "grupo-ficticio-estrela-0005"
+preferred_channel = "WHATSAPP_GROUP"
+contact_start = "08:00"
+contact_end = "18:00"
+contact_days = [0, 1, 2, 3, 4]
+auto_contact_allowed = true
+has_vpn = true
+
+[[clients]]
+code = "FAROL"
+name = "Hotel Farol"
+phone = "+5500900000006"
+auto_contact_allowed = false
+
+# --- Hosts ------------------------------------------------------------------
+
+[[hosts]]
+name = "aurora-fw01"
+site = "norte"
+client = "AURORA"
+type = "FIREWALL"
+has_agent = false
+
+[[hosts]]
+name = "aurora-sw01"
+site = "norte"
+client = "AURORA"
+type = "NETWORK_DEVICE"
+parents = ["aurora-fw01"]
+services = ["SNMP"]
+has_agent = false
+
+[[hosts]]
+name = "aurora-app01"
+site = "norte"
+client = "AURORA"
+type = "APPLICATION_SERVER"
+parents = ["aurora-sw01"]
+services = ["HTTP"]
+tag = "Produção"
+
+[[hosts]]
+name = "aurora-db01"
+site = "norte"
+client = "AURORA"
+type = "DATABASE_SERVER"
+parents = ["aurora-sw01"]
+services = ["PostgreSQL"]
+tag = "Produção"
+
+[[hosts]]
+name = "aurora-bkp01"
+site = "norte"
+client = "AURORA"
+type = "CONTINGENCY_SERVER"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja01"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja02"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja03"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja04"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja05"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja06"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja07"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja08"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja09"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja10"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja11"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja12"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja13"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja14"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "aurora-loja15"
+site = "norte"
+client = "AURORA"
+type = "GENERIC"
+parents = ["aurora-sw01"]
+
+[[hosts]]
+name = "boreal-mon01"
+site = "central"
+client = "BOREAL"
+type = "MONITORING_SERVER"
+services = ["Checkmk"]
+serves_site = "boreal"
+
+[[hosts]]
+name = "boreal-app01"
+site = "boreal"
+client = "BOREAL"
+type = "APPLICATION_SERVER"
+services = ["HTTP"]
+
+[[hosts]]
+name = "boreal-db01"
+site = "boreal"
+client = "BOREAL"
+type = "DATABASE_SERVER"
+services = ["MySQL"]
+
+[[hosts]]
+name = "boreal-img01"
+site = "boreal"
+client = "BOREAL"
+type = "GENERIC"
+
+[[hosts]]
+name = "cedro-fw01"
+site = "central"
+client = "CEDRO"
+type = "FIREWALL"
+has_agent = false
+
+[[hosts]]
+name = "srv-app01"
+site = "central"
+client = "CEDRO"
+type = "APPLICATION_SERVER"
+parents = ["cedro-fw01"]
+services = ["HTTP"]
+tag = "Produção"
+
+[[hosts]]
+name = "srv-db01"
+site = "central"
+client = "CEDRO"
+type = "DATABASE_SERVER"
+parents = ["cedro-fw01"]
+services = ["PostgreSQL"]
+tag = "Produção"
+
+[[hosts]]
+name = "srv-arquivos01"
+site = "central"
+client = "CEDRO"
+type = "GENERIC"
+parents = ["cedro-fw01"]
+
+[[hosts]]
+name = "srv-impressao01"
+site = "central"
+client = "CEDRO"
+type = "GENERIC"
+parents = ["cedro-fw01"]
+
+[[hosts]]
+name = "delta-srv01"
+site = "central"
+client = "DELTA"
+type = "GENERIC"
+
+[[hosts]]
+name = "estrela-fw01"
+site = "norte"
+client = "ESTRELA"
+type = "FIREWALL"
+has_agent = false
+
+[[hosts]]
+name = "estrela-erp01"
+site = "norte"
+client = "ESTRELA"
+type = "APPLICATION_SERVER"
+parents = ["estrela-fw01"]
+services = ["HTTP"]
+tag = "Produção"
+
+[[hosts]]
+name = "estrela-cont01"
+site = "norte"
+client = "ESTRELA"
+type = "CONTINGENCY_SERVER"
+parents = ["estrela-fw01"]
+
+[[hosts]]
+name = "farol-srv01"
+site = "central"
+client = "FAROL"
+type = "GENERIC"

@@ -1,0 +1,135 @@
+---
+# NOC Automation na VPS, em modo simulação. Os cenários rodam num sandbox systemd
+# sem rede (PrivateNetwork), o mesmo isolamento do serviço.
+- name: Instalar o NOC Automation e executar a simulação
+  hosts: vps
+  become: true
+  vars:
+    bundle_local: "{{ playbook_dir }}/../.build/noc-automation.tar.gz"
+    unit_sandbox: >-
+      -p User={{ noc_user }} -p Group={{ noc_user }}
+      -p WorkingDirectory={{ noc_state_dir }}
+      -p EnvironmentFile={{ noc_config_dir }}/noc-automation.env
+      -p PrivateNetwork=true -p ProtectSystem=strict -p ProtectHome=true
+      -p ReadWritePaths={{ noc_state_dir }} -p NoNewPrivileges=true
+
+  tasks:
+    - name: Conferir Python 3.12 ou mais novo
+      ansible.builtin.command: python3 -c "import sys; print('%d.%d' % sys.version_info[:2])"
+      register: python_version
+      changed_when: false
+
+    - name: Recusar Python antigo
+      ansible.builtin.assert:
+        that: python_version.stdout is version('3.12', '>=')
+        fail_msg: >-
+          O Python do sistema é {{ python_version.stdout }}; o projeto exige 3.12+.
+          Ubuntu 24.04 (noble) e Debian 13 (trixie) já trazem uma versão compatível.
+
+    - name: Instalar o suporte a ambientes virtuais
+      ansible.builtin.apt:
+        name: [python3-venv, python3-pip]
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Empacotar o código local (sem caches, banco ou logs)
+      delegate_to: localhost
+      become: false
+      run_once: true
+      ansible.builtin.shell: >-
+        mkdir -p "$(dirname '{{ bundle_local }}')" &&
+        tar -czf '{{ bundle_local }}' -C '{{ noc_source_dir }}'
+        --exclude=__pycache__ --exclude='*.pyc'
+        pyproject.toml README.md src deploy .env.example
+      changed_when: true
+
+    - name: Criar o usuário de serviço
+      ansible.builtin.user:
+        name: "{{ noc_user }}"
+        system: true
+        shell: /usr/sbin/nologin
+        home: "{{ noc_state_dir }}"
+        create_home: false
+
+    - name: Criar diretórios
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.owner }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: "{{ noc_install_dir }}", owner: root, mode: "0755"}
+        - {path: "{{ noc_config_dir }}", owner: root, mode: "0755"}
+        - {path: "{{ noc_state_dir }}", owner: "{{ noc_user }}", mode: "0750"}
+
+    - name: Publicar o código
+      ansible.builtin.unarchive:
+        src: "{{ bundle_local }}"
+        dest: "{{ noc_install_dir }}"
+        owner: root
+        group: root
+      register: source_code
+
+    - name: Criar o ambiente virtual e instalar o pacote
+      ansible.builtin.pip:
+        name: "{{ noc_install_dir }}"
+        virtualenv: "{{ noc_install_dir }}/.venv"
+        virtualenv_command: python3 -m venv
+        state: "{{ 'forcereinstall' if source_code is changed else 'present' }}"
+
+    # force: false preserva ajustes feitos depois na VPS.
+    - name: Criar o arquivo de ambiente a partir do exemplo
+      ansible.builtin.copy:
+        src: "{{ noc_install_dir }}/.env.example"
+        dest: "{{ noc_config_dir }}/noc-automation.env"
+        remote_src: true
+        force: false
+        owner: root
+        group: "{{ noc_user }}"
+        mode: "0640"
+
+    - name: Instalar a unidade systemd
+      ansible.builtin.copy:
+        src: "{{ noc_install_dir }}/deploy/noc-automation.service"
+        dest: /etc/systemd/system/noc-automation.service
+        remote_src: true
+        mode: "0644"
+      register: unit_file
+
+    - name: Recarregar o systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: unit_file is changed
+
+    - name: Executar os 22 cenários de simulação
+      ansible.builtin.command: >-
+        systemd-run --quiet --wait --pipe --collect {{ unit_sandbox }}
+        {{ noc_install_dir }}/.venv/bin/python -m noc_automation simulate
+      register: simulation
+      changed_when: false
+
+    - name: Resultado da simulação
+      ansible.builtin.debug:
+        var: simulation.stdout_lines
+
+    - name: Iniciar o serviço em modo simulação
+      ansible.builtin.systemd_service:
+        name: noc-automation
+        state: "{{ 'restarted' if source_code is changed else 'started' }}"
+        enabled: true
+
+    - name: Aguardar o primeiro ciclo
+      ansible.builtin.pause:
+        seconds: 15
+
+    - name: Situação do serviço
+      ansible.builtin.command: >-
+        systemd-run --quiet --wait --pipe --collect {{ unit_sandbox }}
+        {{ noc_install_dir }}/.venv/bin/python -m noc_automation status
+      register: service_status
+      changed_when: false
+
+    - name: Mostrar a situação
+      ansible.builtin.debug:
+        var: service_status.stdout_lines

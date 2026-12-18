@@ -1,0 +1,80 @@
+# Laboratório local: Checkmk 2.5 e hosts fictícios com o agente. Use pelo lab.py.
+# Os IPs são fixos para que um host parado deixe de responder ao ping, em vez de sumir do
+# DNS. Mantenha nomes e IPs iguais aos de HOSTS, no lab.py.
+name: noc-lab
+
+x-host: &host
+  image: noc-lab-host
+  build:
+    context: .
+    dockerfile: host/Dockerfile
+  init: true
+  stop_grace_period: 3s
+
+services:
+  checkmk:
+    image: checkmk/check-mk-community:2.5.0p24@sha256:36004dedd3772f7f53b4c461803f6f153aea90de0c88c1e68807aafb127bfbc5
+    environment:
+      CMK_SITE_ID: noc
+      CMK_PASSWORD: ${CMK_PASSWORD:?execute pelo lab.py}
+      TZ: America/Sao_Paulo
+    ports:
+      - "127.0.0.1:8080:5000" # só acessível neste computador
+    volumes:
+      - sites:/omd/sites
+    tmpfs:
+      - /opt/omd/sites/noc/tmp:uid=1000,gid=1000
+    stop_grace_period: 60s
+
+  # O volume de cada host guarda o registro TLS do agente.
+  srv-demo-01:
+    <<: *host
+    hostname: srv-demo-01
+    volumes: ["agent:/var/lib/cmk-agent"]
+    networks: {default: {ipv4_address: 172.30.77.10}}
+  cliente01-fw01:
+    <<: *host
+    hostname: cliente01-fw01
+    volumes: ["agent-c01-fw01:/var/lib/cmk-agent"]
+    networks: {default: {ipv4_address: 172.30.77.11}}
+  cliente01-srv01:
+    <<: *host
+    hostname: cliente01-srv01
+    volumes: ["agent-c01-srv01:/var/lib/cmk-agent"]
+    networks: {default: {ipv4_address: 172.30.77.12}}
+  cliente01-srv02:
+    <<: *host
+    hostname: cliente01-srv02
+    volumes: ["agent-c01-srv02:/var/lib/cmk-agent"]
+    networks: {default: {ipv4_address: 172.30.77.13}}
+  cliente02-srv01:
+    <<: *host
+    hostname: cliente02-srv01
+    volumes: ["agent-c02-srv01:/var/lib/cmk-agent"]
+    networks: {default: {ipv4_address: 172.30.77.21}}
+  cliente03-srv01:
+    <<: *host
+    hostname: cliente03-srv01
+    volumes: ["agent-c03-srv01:/var/lib/cmk-agent"]
+    networks: {default: {ipv4_address: 172.30.77.31}}
+  cliente04-srv01:
+    <<: *host
+    hostname: cliente04-srv01
+    volumes: ["agent-c04-srv01:/var/lib/cmk-agent"]
+    networks: {default: {ipv4_address: 172.30.77.41}}
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.77.0/24
+
+volumes:
+  sites:
+  agent:
+  agent-c01-fw01:
+  agent-c01-srv01:
+  agent-c01-srv02:
+  agent-c02-srv01:
+  agent-c03-srv01:
+  agent-c04-srv01:

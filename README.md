@@ -11,6 +11,7 @@ de uso.
 | Projeto | O que faz | Stack |
 |---|---|---|
 | [`checkmk-pipeline`](./checkmk-pipeline) | Pipeline de CI/CD que atualiza a versão de sites Checkmk em Docker Compose para centenas de clientes (multi-tenant), com backup, health check e rollback automático | Python, Docker Compose, GitLab CI, Ansible/AWX, API REST do Checkmk, LDAP |
+| [`noc-automation`](./noc-automation) | Detecta hosts em queda no Checkmk, valida a causa, avisa o cliente pelo WhatsApp e acompanha até a normalização. Opera em simulação, com laboratório local em Docker | Python, SQLAlchemy, Pydantic, API REST do Checkmk, WhatsApp Cloud API, Docker, Ansible, pytest |
 
 ## Destaque: checkmk-pipeline
 

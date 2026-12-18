@@ -1,0 +1,281 @@
+---
+# Checkmk 2.5 Community + agente na própria VPS, que passa a ser o primeiro host monitorado.
+# A interface web escuta só em localhost; o acesso é feito por túnel SSH.
+- name: Instalar Checkmk 2.5 e o agente
+  hosts: vps
+  become: true
+  vars:
+    codename: "{{ ansible_facts['distribution_release'] }}"
+    package_name: "check-mk-community-{{ checkmk_version }}"
+    package_file: "{{ package_name }}_0.{{ codename }}_amd64.deb"
+    package_path: "/var/cache/checkmk/{{ package_file }}"
+    agent_path: "/omd/sites/{{ checkmk_site }}/share/check_mk/agents/check-mk-agent_{{ checkmk_version }}-1_all.deb"
+    api_url: "http://{{ checkmk_http_address }}:{{ checkmk_http_port }}/{{ checkmk_site }}/check_mk/api/1.0"
+    api_headers:
+      Authorization: "Bearer cmkadmin {{ checkmk_admin_password }}"
+      Accept: application/json
+
+  pre_tasks:
+    - name: Conferir sistema suportado
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['architecture'] == 'x86_64'
+          - codename in checkmk_sha256
+          - ansible_facts['memtotal_mb'] >= 1800
+        fail_msg: >-
+          Requer x86_64, uma destas versões ({{ checkmk_sha256.keys() | join(', ') }}) e
+          pelo menos 2 GB de RAM. Encontrado: {{ ansible_facts['architecture'] }},
+          {{ codename }}, {{ ansible_facts['memtotal_mb'] }} MB.
+
+    - name: Levantar pacotes instalados
+      ansible.builtin.package_facts:
+
+    - name: Identificar instalação anterior do Checkmk
+      ansible.builtin.set_fact:
+        checkmk_present: "{{ ansible_facts.packages.keys() | select('match', '^check-mk-community-') | list | length > 0 }}"
+
+    - name: Não alterar um Apache que já sirva outro site
+      ansible.builtin.assert:
+        that: "'apache2' not in ansible_facts.packages or checkmk_present"
+        fail_msg: >-
+          O Apache já estava instalado antes do Checkmk e pode estar servindo um site. Este
+          playbook o faria escutar só em {{ checkmk_http_address }}:{{ checkmk_http_port }}.
+          Revise manualmente antes de continuar.
+
+    - name: Verificar a porta do Checkmk
+      ansible.builtin.command: ss -ltnH "sport = :{{ checkmk_http_port }}"
+      register: port_check
+      changed_when: false
+
+    - name: Recusar se outro processo usa a porta
+      ansible.builtin.assert:
+        that: port_check.stdout == '' or checkmk_present
+        fail_msg: "A porta {{ checkmk_http_port }} já está em uso: {{ port_check.stdout }}"
+
+  tasks:
+    - name: Criar diretório de download
+      ansible.builtin.file:
+        path: /var/cache/checkmk
+        state: directory
+        mode: "0755"
+
+    - name: Baixar o pacote oficial e validar o SHA-256
+      ansible.builtin.get_url:
+        url: "https://download.checkmk.com/checkmk/{{ checkmk_version }}/{{ package_file }}"
+        dest: "{{ package_path }}"
+        checksum: "sha256:{{ checkmk_sha256[codename] }}"
+        mode: "0644"
+        timeout: 120
+      register: download
+      until: download is succeeded
+      retries: 3
+      delay: 10
+
+    - name: Instalar o Checkmk sem que o Apache ocupe a porta 80
+      when: package_name not in ansible_facts.packages
+      block:
+        # Mecanismo padrão do Debian: impede serviços de iniciarem durante a instalação.
+        - name: Suspender o início automático de serviços
+          ansible.builtin.copy:
+            dest: /usr/sbin/policy-rc.d
+            content: "#!/bin/sh\nexit 101\n"
+            mode: "0755"
+
+        - name: Atualizar a lista de pacotes
+          ansible.builtin.apt:
+            update_cache: true
+            cache_valid_time: 3600
+
+        - name: Instalar o pacote e as dependências
+          ansible.builtin.command: apt-get install -y --no-install-recommends {{ package_path }}
+          environment:
+            DEBIAN_FRONTEND: noninteractive
+          changed_when: true
+      always:
+        - name: Restaurar o início automático de serviços
+          ansible.builtin.file:
+            path: /usr/sbin/policy-rc.d
+            state: absent
+
+    - name: Apache escuta somente em localhost
+      ansible.builtin.template:
+        src: ../templates/ports.conf.j2
+        dest: /etc/apache2/ports.conf
+        mode: "0644"
+        backup: true
+      notify: Reiniciar Apache
+
+    - name: Desativar o site padrão do Apache
+      ansible.builtin.file:
+        path: /etc/apache2/sites-enabled/000-default.conf
+        state: absent
+      notify: Reiniciar Apache
+
+    - name: Aplicar configuração do Apache
+      ansible.builtin.meta: flush_handlers
+
+    - name: Apache ativo e iniciado no boot
+      ansible.builtin.service:
+        name: apache2
+        state: started
+        enabled: true
+
+    - name: Listar sites existentes
+      ansible.builtin.command: omd sites --bare
+      register: omd_sites
+      changed_when: false
+
+    - name: Criar o site {{ checkmk_site }}
+      ansible.builtin.command:
+        argv: [omd, create, --admin-password, "{{ checkmk_admin_password }}", "{{ checkmk_site }}"]
+      when: checkmk_site not in omd_sites.stdout_lines
+      no_log: true
+      changed_when: true
+      # O site cria seu proxy reverso em /etc/apache2; o Apache precisa recarregar.
+      notify: Reiniciar Apache
+
+    - name: Carregar o proxy do site no Apache
+      ansible.builtin.meta: flush_handlers
+
+    - name: Verificar se o site está em execução
+      ansible.builtin.command: omd status --bare {{ checkmk_site }}
+      register: site_status
+      changed_when: false
+      failed_when: false
+
+    - name: Iniciar o site
+      ansible.builtin.command: omd start {{ checkmk_site }}
+      when: site_status.rc != 0
+      changed_when: true
+
+    - name: Aguardar a API REST
+      ansible.builtin.uri:
+        url: "{{ api_url }}/version"
+        headers: "{{ api_headers }}"
+      register: api_version
+      until: api_version.status == 200
+      retries: 20
+      delay: 6
+      no_log: true
+
+    - name: Instalar o agente fornecido pelo próprio site
+      ansible.builtin.apt:
+        deb: "{{ agent_path }}"
+      when: "'check-mk-agent' not in ansible_facts.packages"
+
+    - name: Consultar o host {{ checkmk_monitored_host }}
+      ansible.builtin.uri:
+        url: "{{ api_url }}/objects/host_config/{{ checkmk_monitored_host }}"
+        headers: "{{ api_headers }}"
+        status_code: [200, 404]
+      register: host_lookup
+      no_log: true
+
+    - name: Cadastrar o host {{ checkmk_monitored_host }}
+      ansible.builtin.uri:
+        url: "{{ api_url }}/domain-types/host_config/collections/all"
+        method: POST
+        headers: "{{ api_headers }}"
+        body_format: json
+        body:
+          folder: /
+          host_name: "{{ checkmk_monitored_host }}"
+          attributes:
+            ipaddress: 127.0.0.1
+            alias: VPS pessoal (laboratório NOC Automation)
+      when: host_lookup.status == 404
+      changed_when: true
+      no_log: true
+
+    - name: Ativar alterações pendentes
+      ansible.builtin.uri:
+        url: "{{ api_url }}/domain-types/activation_run/actions/activate-changes/invoke"
+        method: POST
+        headers: "{{ api_headers | combine({'If-Match': '*'}) }}"
+        body_format: json
+        body: {redirect: false, sites: ["{{ checkmk_site }}"], force_foreign_changes: false}
+        status_code: [200, 422]
+      register: activation
+      changed_when: activation.status == 200
+      no_log: true
+
+    - name: Ler a porta do agent receiver
+      ansible.builtin.command: omd config {{ checkmk_site }} show AGENT_RECEIVER_PORT
+      register: receiver_port
+      changed_when: false
+
+    - name: Verificar o registro do agente
+      ansible.builtin.command: cmk-agent-ctl status
+      register: agent_status
+      changed_when: false
+      failed_when: false
+
+    # Registrado, o agente só entrega dados por TLS ao site que confiou nele.
+    - name: Registrar o agente no site
+      ansible.builtin.command:
+        argv:
+          - cmk-agent-ctl
+          - register
+          - --hostname={{ checkmk_monitored_host }}
+          - --server=127.0.0.1:{{ receiver_port.stdout | trim }}
+          - --site={{ checkmk_site }}
+          - --user=cmkadmin
+          - --password={{ checkmk_admin_password }}
+          - --trust-cert
+      when: "'127.0.0.1' not in agent_status.stdout"
+      changed_when: true
+      no_log: true
+
+    - name: Descobrir serviços do host
+      ansible.builtin.uri:
+        url: "{{ api_url }}/domain-types/service_discovery_run/actions/start/invoke"
+        method: POST
+        headers: "{{ api_headers }}"
+        body_format: json
+        body: {host_name: "{{ checkmk_monitored_host }}", mode: fix_all}
+      changed_when: true
+      no_log: true
+
+    - name: Ativar os serviços descobertos
+      ansible.builtin.uri:
+        url: "{{ api_url }}/domain-types/activation_run/actions/activate-changes/invoke"
+        method: POST
+        headers: "{{ api_headers | combine({'If-Match': '*'}) }}"
+        body_format: json
+        body: {redirect: false, sites: ["{{ checkmk_site }}"], force_foreign_changes: false}
+        status_code: [200, 422]
+      register: activation
+      changed_when: activation.status == 200
+      no_log: true
+
+    # Não altera o firewall (risco de perder o SSH); apenas aponta o que estiver exposto.
+    - name: Listar portas do Checkmk abertas para fora de localhost
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        ss -ltnH | awk '{print $4}' | grep -E ':(5000|6556|{{ receiver_port.stdout | trim }})$'
+        | grep -vE '^(127\.0\.0\.1|\[::1\]):' || true
+      args:
+        executable: /bin/bash
+      register: exposed
+      changed_when: false
+
+    - name: Estado do firewall
+      ansible.builtin.command: ufw status verbose
+      register: ufw
+      changed_when: false
+      failed_when: false
+
+    - name: Resumo
+      ansible.builtin.debug:
+        msg:
+          - "Checkmk {{ checkmk_version }} no site '{{ checkmk_site }}', host {{ checkmk_monitored_host }} monitorado."
+          - "Acesso: ssh -N -L {{ checkmk_http_port }}:127.0.0.1:{{ checkmk_http_port }} vps-pessoal"
+          - "Depois abra http://localhost:{{ checkmk_http_port }}/{{ checkmk_site }}/ (usuário cmkadmin)."
+          - "Portas escutando fora de localhost: {{ exposed.stdout_lines | join(', ') or 'nenhuma' }}"
+          - "Firewall: {{ (ufw.stdout_lines | first) if ufw.rc == 0 else 'ufw não instalado' }}"
+
+  handlers:
+    - name: Reiniciar Apache
+      ansible.builtin.service:
+        name: apache2
+        state: restarted

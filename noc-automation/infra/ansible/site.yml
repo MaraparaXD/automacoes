@@ -1,0 +1,5 @@
+- name: Checkmk 2.5 e agente
+  import_playbook: playbooks/checkmk.yml
+
+- name: NOC Automation em modo simulação
+  import_playbook: playbooks/noc_automation.yml
