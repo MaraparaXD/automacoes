@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import create_engine, event, or_, update
+from sqlalchemy import create_engine, event, inspect, or_, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -30,6 +30,18 @@ class Database:
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
 
     def initialize(self) -> None:
+        inspector = inspect(self.engine)
+        if inspector.has_table("notifications"):
+            columns = {column["name"] for column in inspector.get_columns("notifications")}
+            if "provider_message_id" not in columns:
+                # Additive migration: NULL for historical rows; no queue replay or data rewrite.
+                with self.engine.begin() as connection:
+                    connection.execute(
+                        text(
+                            "ALTER TABLE notifications "
+                            "ADD COLUMN provider_message_id VARCHAR(200)"
+                        )
+                    )
         Base.metadata.create_all(self.engine)
 
     def session(self) -> Session:

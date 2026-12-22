@@ -11,13 +11,19 @@ import pytest
 
 import noc_automation
 from noc_automation.db.models import Notification
-from noc_automation.domain.enums import NotificationKind, NotificationStatus
+from noc_automation.domain.enums import NotificationKind
 from noc_automation.engine import NocEngine
-from noc_automation.providers.base import DeliveryError, DeliveryStatus, ProviderError
+from noc_automation.providers.base import (
+    DeliveryError,
+    DeliveryStatus,
+    ProviderError,
+    RetryableDeliveryError,
+)
 from noc_automation.safety import SafetyError, authorize_lab_provider
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "infra" / "local"))
 
+import automacao
 import integracoes
 
 CONFIG = integracoes.WhatsAppConfig("t" * 40, "123456789012345", "5511900000000")
@@ -43,8 +49,10 @@ def meta(monkeypatch):
     return fake
 
 
-def http_error(status, body):
-    return urllib.error.HTTPError("u", status, "x", {}, io.BytesIO(json.dumps(body).encode()))
+def http_error(status, body, headers=None):
+    return urllib.error.HTTPError(
+        "u", status, "x", headers or {}, io.BytesIO(json.dumps(body).encode())
+    )
 
 
 def messenger(tmp_path, **clients):
@@ -64,8 +72,40 @@ def test_every_message_goes_to_the_test_number(meta, tmp_path):
     assert meta.requests[0].full_url == (
         "https://graph.facebook.com/v27.0/123456789012345/messages"
     )
-    assert channel.lookup("a") is DeliveryStatus.DELIVERED
+    assert channel.lookup("a") is DeliveryStatus.ACCEPTED
     assert channel.lookup("outra") is DeliveryStatus.UNKNOWN
+
+
+def test_message_content_cannot_override_the_test_destination(meta):
+    integracoes.post_message(
+        CONFIG,
+        {
+            "type": "text",
+            "to": "5511999999999",
+            "messaging_product": "other",
+            "text": {"body": "synthetic"},
+        },
+    )
+    body = json.loads(meta.requests[0].data)
+    assert body["to"] == CONFIG.test_number
+    assert body["messaging_product"] == "whatsapp"
+
+
+def test_rate_limit_honors_retry_after(meta):
+    meta.reply = http_error(429, {}, {"Retry-After": "45"})
+    with pytest.raises(RetryableDeliveryError) as caught:
+        integracoes.post_message(CONFIG, {"type": "text"})
+    assert caught.value.retry_after.total_seconds() == 45
+
+
+def test_runtime_profiles_never_share_persistent_state_or_logs():
+    profiles = {
+        automacao.runtime_paths(whatsapp=whatsapp, comentar=comentar)
+        for whatsapp, comentar in ((False, False), (True, False), (False, True), (True, True))
+    }
+    assert len(profiles) == 4
+    assert len({data for data, _logs in profiles}) == 4
+    assert len({logs for _data, logs in profiles}) == 4
 
 
 @pytest.mark.parametrize(
@@ -138,14 +178,12 @@ def test_full_flow_with_authorized_whatsapp(lab, meta, tmp_path):
     assert lab.cycle().errors == 0
     assert len(meta.requests) == 1
     assert lab.world.whatsapp_sent == []
-    comment = lab.world.ind_host("srv-app01").comments[-1].text
-    assert comment.startswith("[NOC-AUTO][TESTE]")
-    assert "simulado" not in comment
-    lab.cycle()
-    assert len(meta.requests) == 1
     with lab.database.session() as session:
         [sent] = session.query(Notification).filter_by(kind=NotificationKind.CLIENT_CONTACT)
-        assert sent.status is NotificationStatus.SENT
+        assert sent.status.name == "ACCEPTED"
+        assert sent.provider_message_id == "wamid.1"
+    assert lab.incidents("srv-app01")[0].contacted_at is None
+    assert lab.world.ind_host("srv-app01").comments == []
 
 
 def test_refused_checkmk_comment_is_retried(lab, monkeypatch):

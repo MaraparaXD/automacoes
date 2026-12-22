@@ -52,6 +52,26 @@
         that: port_check.stdout == '' or checkmk_present
         fail_msg: "A porta {{ checkmk_http_port }} já está em uso: {{ port_check.stdout }}"
 
+    - name: Inspect existing policy-rc.d without changing it
+      ansible.builtin.stat:
+        path: /usr/sbin/policy-rc.d
+        follow: false
+      register: policy_rcd_stat
+
+    - name: Refuse a non-regular policy-rc.d entry
+      ansible.builtin.assert:
+        that:
+          - not policy_rcd_stat.stat.exists or policy_rcd_stat.stat.isreg
+        fail_msg: >-
+          /usr/sbin/policy-rc.d exists but is not a regular file. No package changes were made.
+
+    - name: Preserve existing policy-rc.d content
+      ansible.builtin.slurp:
+        src: /usr/sbin/policy-rc.d
+      register: policy_rcd_original
+      when: policy_rcd_stat.stat.exists
+      no_log: true
+
   tasks:
     - name: Criar diretório de download
       ansible.builtin.file:
@@ -71,31 +91,97 @@
       retries: 3
       delay: 10
 
-    - name: Instalar o Checkmk sem que o Apache ocupe a porta 80
+    - name: Ensure GnuPG is available for package signature verification
+      ansible.builtin.apt:
+        name: gnupg
+        state: present
+
+    - name: Download the official Checkmk signing key
+      ansible.builtin.get_url:
+        url: https://download.checkmk.com/checkmk/Check_MK-pubkey.gpg
+        dest: /var/cache/checkmk/Check_MK-pubkey.gpg
+        mode: "0644"
+
+    - name: Create an isolated GnuPG home for Checkmk verification
+      ansible.builtin.file:
+        path: /var/cache/checkmk/gnupg
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Read the downloaded signing key fingerprint
+      ansible.builtin.command:
+        argv: [gpg, --show-keys, --with-colons, /var/cache/checkmk/Check_MK-pubkey.gpg]
+      register: checkmk_signing_key
+      changed_when: false
+      no_log: true
+
+    - name: Require the documented Checkmk release signing key
+      ansible.builtin.assert:
+        that:
+          - "('fpr:::::::::' ~ checkmk_signing_fingerprint ~ ':') in checkmk_signing_key.stdout"
+        fail_msg: The downloaded Checkmk signing key fingerprint did not match the pinned key.
+
+    - name: Import the verified key into the isolated keyring
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --homedir
+          - /var/cache/checkmk/gnupg
+          - --import
+          - /var/cache/checkmk/Check_MK-pubkey.gpg
+      register: key_import
+      changed_when: key_import.rc == 0 and 'unchanged' not in (key_import.stderr | lower)
+      no_log: true
+
+    - name: Verify the Checkmk package signature
+      ansible.builtin.command:
+        argv: [gpg, --homedir, /var/cache/checkmk/gnupg, --verify, "{{ package_path }}"]
+      register: package_signature
+      changed_when: false
+      failed_when: >-
+        package_signature.rc != 0 or
+        'Good signature' not in (package_signature.stdout ~ package_signature.stderr)
+      no_log: true
+
+    - name: Install Checkmk while preserving any existing policy-rc.d
       when: package_name not in ansible_facts.packages
       block:
-        # Mecanismo padrão do Debian: impede serviços de iniciarem durante a instalação.
-        - name: Suspender o início automático de serviços
+        - name: Temporarily prevent package services from starting
           ansible.builtin.copy:
             dest: /usr/sbin/policy-rc.d
             content: "#!/bin/sh\nexit 101\n"
+            owner: root
+            group: root
             mode: "0755"
 
-        - name: Atualizar a lista de pacotes
+        - name: Update package metadata
           ansible.builtin.apt:
             update_cache: true
             cache_valid_time: 3600
 
-        - name: Instalar o pacote e as dependências
+        - name: Install Checkmk and dependencies
           ansible.builtin.command: apt-get install -y --no-install-recommends {{ package_path }}
           environment:
             DEBIAN_FRONTEND: noninteractive
           changed_when: true
       always:
-        - name: Restaurar o início automático de serviços
+        - name: Restore the exact existing policy-rc.d file
+          ansible.builtin.copy:
+            dest: /usr/sbin/policy-rc.d
+            content: "{{ policy_rcd_original.content | b64decode }}"
+            owner: "{{ policy_rcd_stat.stat.pw_name }}"
+            group: "{{ policy_rcd_stat.stat.gr_name }}"
+            mode: "{{ policy_rcd_stat.stat.mode }}"
+          when: policy_rcd_stat.stat.exists
+          no_log: true
+
+        - name: Remove temporary policy-rc.d when it did not exist before
           ansible.builtin.file:
             path: /usr/sbin/policy-rc.d
             state: absent
+          when: not policy_rcd_stat.stat.exists
 
     - name: Apache escuta somente em localhost
       ansible.builtin.template:

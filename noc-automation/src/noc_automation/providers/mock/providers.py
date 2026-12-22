@@ -15,12 +15,12 @@ from noc_automation.domain.models import (
 )
 from noc_automation.providers.base import (
     AlertProvider,
-    DeliveryError,
     DeliveryStatus,
     IndProvider,
     MonitoringProvider,
     ProbeProvider,
     ProviderError,
+    RetryableDeliveryError,
     WhatsAppProvider,
 )
 from noc_automation.simulation.world import SentMessage, SimulatedCrash, SimulatedWorld
@@ -132,7 +132,7 @@ class MockWhatsAppProvider(_MockProvider, WhatsAppProvider):
     def send(self, reference: str, recipient: str, body: str) -> None:
         if self.world.whatsapp_failures > 0:
             self.world.whatsapp_failures -= 1
-            raise DeliveryError("provedor de WhatsApp simulado indisponível")
+            raise RetryableDeliveryError("provedor de WhatsApp simulado indisponível")
         self.world.whatsapp_sent.append(
             SentMessage(reference, recipient, body, self.world.clock.now())
         )

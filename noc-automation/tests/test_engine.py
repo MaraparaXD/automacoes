@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ from noc_automation.db.models import (
 from noc_automation.domain.enums import (
     ActionStatus,
     ActionType,
+    Channel,
     CheckStatus,
     HostState,
     NotificationKind,
@@ -29,7 +31,7 @@ from noc_automation.domain.enums import (
 )
 from noc_automation.domain.enums import IncidentState as S
 from noc_automation.domain.models import Acknowledgement, Comment, Downtime, HostKey
-from noc_automation.providers.base import DeliveryStatus
+from noc_automation.providers.base import DeliveryError, DeliveryStatus
 
 K = NotificationKind
 
@@ -159,6 +161,36 @@ def test_unanswered_send_is_not_repeated_blindly(lab, monkeypatch):
     lab.run(10)
     assert lab.state("srv-app01") == S.MONITORING
     assert len(lab.messages) == 1
+
+
+def test_internal_uncertain_send_is_not_retried_in_resolution_cycle(lab, monkeypatch):
+    """A just-resolved timeout must not be retried in the same cycle."""
+    provider = lab.engine.providers.alerts
+    calls = []
+    monkeypatch.setattr(provider, "send", lambda *args: calls.append(args))
+    monkeypatch.setattr(provider, "lookup", lambda _reference: DeliveryStatus.NOT_FOUND)
+    with lab.database.session() as session:
+        notification = Notification(
+            key="internal-timeout-once",
+            kind=K.SITE_DOWN,
+            channel=Channel.INTERNAL,
+            recipient="equipe-noc",
+            body="synthetic test alert",
+            status=NotificationStatus.SENDING,
+            attempts=1,
+            created_at=lab.clock.now(),
+            last_attempt_at=lab.clock.now(),
+        )
+        session.add(notification)
+        session.commit()
+        ctx = SimpleNamespace(
+            session=session,
+            cycle_id="resolution-cycle",
+            guard=lambda _what: nullcontext(),
+        )
+        lab.engine.notifications.resolve_in_doubt(ctx)
+        lab.engine.notifications.retry_internal(ctx)
+    assert calls == []
 
 
 def test_unsent_interrupted_message_is_retried(lab, monkeypatch):
@@ -359,9 +391,28 @@ def test_transient_failure_is_retried_after_interval(lab):
     lab.cycle()
     lab.run(4)
     assert lab.messages == []
-    lab.run(1)
+    notification = lab.notifications(K.CLIENT_CONTACT)[0]
+    assert notification.next_attempt_at is not None
+    lab.clock.advance(notification.next_attempt_at - lab.clock.now())
+    lab.cycle()
     assert len(lab.messages) == 1
     assert lab.notifications(K.CLIENT_CONTACT)[0].attempts == 2
+
+
+def test_permanent_delivery_failure_requires_review_without_retry(lab, monkeypatch):
+    provider = lab.engine.providers.whatsapp
+    calls = []
+
+    def reject(*_args):
+        calls.append(1)
+        raise DeliveryError("synthetic permanent rejection")
+
+    monkeypatch.setattr(provider, "send", reject)
+    lab.down("srv-app01", ago=20)
+    lab.cycle()
+    assert lab.state("srv-app01") == S.MANUAL_REVIEW
+    lab.run(20)
+    assert calls == [1]
 
 
 def test_contact_resumes_when_downtime_ends(lab):

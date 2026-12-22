@@ -90,6 +90,7 @@ class NotificationStatus(StrEnum):
     SCHEDULED = "SCHEDULED"
     PENDING = "PENDING"
     SENDING = "SENDING"
+    ACCEPTED = "ACCEPTED"
     SENT = "SENT"
     FAILED = "FAILED"
     UNKNOWN = "UNKNOWN"

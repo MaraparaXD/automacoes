@@ -23,6 +23,7 @@ from noc_automation.providers.base import (
     DeliveryError,
     DeliveryStatus,
     MessageProvider,
+    RetryableDeliveryError,
     WhatsAppProvider,
 )
 from noc_automation.safety import require_simulated
@@ -53,6 +54,7 @@ class NotificationService:
         self.whatsapp, self.alerts = whatsapp, alerts
         self.journal, self.clock = journal, clock
         self.contact_retry = timedelta(minutes=settings.contact_retry_minutes)
+        self.contact_max_attempts = settings.contact_max_attempts
         # Reação ao resultado do envio, executada na mesma transação que o registra.
         self.handlers: dict[NotificationKind, Handler] = {}
 
@@ -103,6 +105,7 @@ class NotificationService:
             .where(
                 Notification.id == notification.id,
                 Notification.status.in_([Status.PENDING, Status.FAILED]),
+                Notification.attempts < self.contact_max_attempts,
             )
             .values(
                 status=Status.SENDING,
@@ -116,9 +119,17 @@ class NotificationService:
         if claimed.rowcount != 1:
             return
         try:
-            provider.send(notification.key, recipient, notification.body)
-        except DeliveryError as exc:
+            provider_message_id = provider.send(notification.key, recipient, notification.body)
+        except RetryableDeliveryError as exc:
             self._settle(ctx, notification, Status.FAILED, str(exc))
+            if exc.retry_after is not None:
+                notification.next_attempt_at = max(
+                    notification.next_attempt_at,
+                    self.clock.now() + exc.retry_after,
+                )
+                ctx.session.commit()
+        except DeliveryError as exc:
+            self._settle(ctx, notification, Status.UNKNOWN, str(exc))
         except Exception as exc:
             # Resultado desconhecido: permanece SENDING e é resolvido no próximo ciclo.
             log.warning("Envio sem confirmação (%s): %s", notification.key, exc)
@@ -127,7 +138,11 @@ class NotificationService:
                 incident.next_attempt_at = self.clock.now() + self.contact_retry
             ctx.session.commit()
         else:
-            self._settle(ctx, notification, Status.SENT)
+            if provider_message_id:
+                notification.provider_message_id = provider_message_id
+                self._settle(ctx, notification, Status.ACCEPTED)
+            else:
+                self._settle(ctx, notification, Status.SENT)
 
     def resolve_in_doubt(self, ctx: CycleContext) -> None:
         """Resolve envios interrompidos por queda do processo ou falta de resposta."""
@@ -140,18 +155,39 @@ class NotificationService:
                 log.warning("Envio interrompido (%s): provedor informa %s", notification.key, found)
                 if found is DeliveryStatus.DELIVERED:
                     self._settle(ctx, notification, Status.SENT)
-                elif found is DeliveryStatus.NOT_FOUND or (
-                    notification.channel is Channel.INTERNAL
-                ):
+                elif found is DeliveryStatus.ACCEPTED:
+                    notification.status = Status.ACCEPTED
+                    notification.next_attempt_at = None
+                    ctx.session.commit()
+                elif found is DeliveryStatus.NOT_FOUND:
                     self._settle(ctx, notification, Status.FAILED, "envio interrompido")
                 else:
                     self._settle(ctx, notification, Status.UNKNOWN, "entrega não confirmada")
 
     def retry_internal(self, ctx: CycleContext) -> None:
+        exhausted = ctx.session.scalars(
+            select(Notification).where(
+                Notification.channel == Channel.INTERNAL,
+                Notification.status == Status.FAILED,
+                Notification.attempts >= self.contact_max_attempts,
+                Notification.next_attempt_at <= self.clock.now(),
+            )
+        ).all()
+        for notification in exhausted:
+            with ctx.guard(f"revisão do alerta interno {notification.key}"):
+                self._settle(
+                    ctx,
+                    notification,
+                    Status.UNKNOWN,
+                    "limite de tentativas atingido; revisão humana necessária",
+                )
         pending = ctx.session.scalars(
             select(Notification).where(
                 Notification.channel == Channel.INTERNAL,
                 Notification.status.in_([Status.PENDING, Status.FAILED]),
+                (Notification.next_attempt_at.is_(None)
+                 | (Notification.next_attempt_at <= self.clock.now())),
+                Notification.attempts < self.contact_max_attempts,
             )
         ).all()
         for notification in pending:
@@ -175,9 +211,11 @@ class NotificationService:
         # Em um envio interrompido, vale o horário da tentativa, não o da conferência.
         notification.sent_at = notification.last_attempt_at if status is Status.SENT else None
         notification.next_attempt_at = (
-            now + self.contact_retry if status is Status.FAILED and not internal else None
+            now + self._retry_delay(notification.attempts) if status is Status.FAILED else None
         )
-        if status is Status.SENT and internal:
+        if status is Status.ACCEPTED:
+            log.info("Provedor aceitou %s; aguardando confirmação de entrega", notification.key)
+        elif status is Status.SENT and internal:
             log.warning("%s", notification.body)
         elif status is Status.SENT:
             channel = "grupo" if notification.channel is Channel.WHATSAPP_GROUP else "individual"
@@ -203,6 +241,13 @@ class NotificationService:
             cycle_id=ctx.cycle_id,
         )
         handler = self.handlers.get(notification.kind)
-        if handler is not None:
+        if handler is not None and status is not Status.ACCEPTED:
             handler(ctx, notification)
         ctx.session.commit()
+
+    def _retry_delay(self, attempts: int) -> timedelta:
+        """Bounded increasing delay; small jitter prevents synchronized retry bursts."""
+        import random
+
+        multiplier = min(2 ** max(attempts - 1, 0), 16)
+        return self.contact_retry * multiplier * random.uniform(0.9, 1.1)

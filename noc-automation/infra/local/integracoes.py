@@ -12,6 +12,8 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import lab
@@ -22,6 +24,7 @@ from noc_automation.providers.base import (
     DeliveryStatus,
     MessageProvider,
     ProviderError,
+    RetryableDeliveryError,
 )
 from noc_automation.providers.mock.providers import MockIndProvider
 
@@ -112,10 +115,10 @@ def post_message(config: WhatsAppConfig, content: dict) -> str:
         method="POST",
         data=json.dumps(
             {
+                **content,
                 "messaging_product": "whatsapp",
                 "recipient_type": "individual",
                 "to": config.test_number,
-                **content,
             }
         ).encode(),
         headers={
@@ -128,6 +131,21 @@ def post_message(config: WhatsAppConfig, content: dict) -> str:
             return json.load(response)["messages"][0]["id"]
     except urllib.error.HTTPError as error:
         message = _describe(error)
+        if error.code == 429:
+            raw_retry_after = error.headers.get("Retry-After")
+            retry_after = None
+            try:
+                if raw_retry_after:
+                    retry_after = timedelta(seconds=max(0, int(raw_retry_after)))
+            except ValueError:
+                try:
+                    retry_at = parsedate_to_datetime(raw_retry_after)
+                    retry_after = max(timedelta(0), retry_at - datetime.now(UTC))
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            raise RetryableDeliveryError(
+                message, retry_after
+            ) from None
         if error.code < 500:
             raise DeliveryError(message) from None
         raise ProviderError(message) from None
@@ -164,7 +182,7 @@ class MetaMessenger(MessageProvider):
             return {}
         return json.loads(self.sent_file.read_text(encoding="utf-8"))
 
-    def send(self, reference: str, recipient: str, body: str) -> None:
+    def send(self, reference: str, recipient: str, body: str) -> str:
         target = self.clients.get(recipient, "NOC N1")
         text = f"*[TESTE] Para: {target}*\n\n{body}"
         message_id = post_message(
@@ -176,10 +194,11 @@ class MetaMessenger(MessageProvider):
             json.dumps({**self._sent(), reference: message_id}, indent=2), encoding="utf-8"
         )
         temporary.replace(self.sent_file)
+        return message_id
 
     def lookup(self, reference: str) -> DeliveryStatus:
         # A Meta não permite consultar por referência: sem registro local, não há como saber.
-        return DeliveryStatus.DELIVERED if reference in self._sent() else DeliveryStatus.UNKNOWN
+        return DeliveryStatus.ACCEPTED if reference in self._sent() else DeliveryStatus.UNKNOWN
 
 
 class CheckmkIndProvider(MockIndProvider):

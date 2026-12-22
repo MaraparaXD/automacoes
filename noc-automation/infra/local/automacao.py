@@ -33,8 +33,8 @@ from noc_automation.logging_setup import make_console, setup_logging
 from noc_automation.safety import SafetyError, authorize_lab_provider
 from noc_automation.simulation.world import SimulatedWorld
 
-DATA = lab.ROOT.parents[1] / "data" / "laboratorio"
-LOGS = lab.ROOT.parents[1] / "logs"
+LAB_DATA = lab.ROOT.parents[1] / "data" / "laboratorio"
+LAB_LOGS = lab.ROOT.parents[1] / "logs" / "laboratorio"
 INTERNAL_GROUPS = {"all", "check-mk-notify"}
 # entry_type dos comentários no Livestatus
 USER_COMMENT = 1
@@ -55,6 +55,17 @@ def guard_network(event: str, args: tuple) -> None:
 
 def moment(timestamp: float) -> datetime:
     return datetime.fromtimestamp(timestamp, UTC)
+
+
+def runtime_paths(*, whatsapp: bool, comentar: bool) -> tuple[Path, Path]:
+    """Keep persisted state, locks, message IDs, and logs isolated by execution profile."""
+    profile = {
+        (False, False): "offline",
+        (True, False): "meta-test",
+        (False, True): "checkmk-write",
+        (True, True): "meta-checkmk-write",
+    }[(whatsapp, comentar)]
+    return LAB_DATA / profile, LAB_LOGS / profile
 
 
 def read_inventory() -> Inventory:
@@ -164,6 +175,7 @@ def main() -> int:
     )
     args = parser.parse_args()
     config = WhatsAppConfig.load() if args.whatsapp else None
+    data_dir, log_dir = runtime_paths(whatsapp=args.whatsapp, comentar=args.comentar)
 
     sys.addaudithook(guard_network)
     settings = Settings(
@@ -173,8 +185,8 @@ def main() -> int:
         validation_retry_minutes=1,
         contact_retry_minutes=1,
         check_interval_seconds=10,
-        log_dir=LOGS,
-        database_url=f"sqlite:///{(DATA / 'noc.db').as_posix()}",
+        log_dir=log_dir,
+        database_url=f"sqlite:///{(data_dir / 'noc.db').as_posix()}",
     )
     clock = SystemClock()
     setup_logging(
@@ -184,18 +196,19 @@ def main() -> int:
         filename="laboratorio.log",
         simulated=not (args.whatsapp or args.comentar),
     )
-    DATA.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
     inventory = read_inventory()
     for client in inventory.clients:
         names = [h.name for h in inventory.hosts if h.client == client.code]
         print(f"{client.code} ({client.name}): {', '.join(names) or 'nenhum host'}")
-    world = CheckmkWorld(inventory, clock, DATA / "mundo.json")
+    world = CheckmkWorld(inventory, clock, data_dir / "mundo.json")
     world.restore()
     replacements: dict = {"ind": CheckmkIndProvider(world, write=args.comentar)}
     if config is not None:
         names = {c.phone: c.name for c in inventory.clients}
-        messenger = MetaMessenger(config, names, DATA / "whatsapp_enviadas.json")
-        replacements |= {"whatsapp": messenger, "alerts": messenger}
+        messenger = MetaMessenger(config, names, data_dir / "whatsapp_enviadas.json")
+        # Keep internal alerts on the local simulated provider to avoid recursive sends.
+        replacements |= {"whatsapp": messenger}
         print(f"WhatsApp REAL ligado: tudo vai para o número de teste {config.masked_number}.")
     else:
         print("WhatsApp simulado: nada será enviado.")

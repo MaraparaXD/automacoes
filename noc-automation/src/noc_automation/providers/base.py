@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from datetime import timedelta
 from enum import StrEnum
 
 from noc_automation.domain.models import (
@@ -30,8 +31,17 @@ class DeliveryError(ProviderError):
     """
 
 
+class RetryableDeliveryError(DeliveryError):
+    """The provider definitively rejected the request and permits a later retry."""
+
+    def __init__(self, message: str, retry_after: timedelta | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class DeliveryStatus(StrEnum):
     DELIVERED = "DELIVERED"
+    ACCEPTED = "ACCEPTED"
     NOT_FOUND = "NOT_FOUND"
     UNKNOWN = "UNKNOWN"
 
@@ -86,7 +96,9 @@ class MessageProvider(Provider, ABC):
     """Canal de saída. ``reference`` identifica a mensagem de forma única."""
 
     @abstractmethod
-    def send(self, reference: str, recipient: str, body: str) -> None: ...
+    def send(self, reference: str, recipient: str, body: str) -> str | None:
+        """Return the provider message ID when it is available."""
+        ...
 
     @abstractmethod
     def lookup(self, reference: str) -> DeliveryStatus:

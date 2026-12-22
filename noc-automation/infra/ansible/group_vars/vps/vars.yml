@@ -14,6 +14,8 @@ checkmk_sha256:
   jammy: ae5d5f3e4199dbcdc293fdb4fb69f9fd20301179fc2bbfdfc2d08807664e27d0
   bookworm: e935ea74a0f0356a45233b74601ce9f92d573db07f503ed594fe8778b82872e5
   trixie: bf6537f31b1e0b6397adfbd3ad92434eece66beee57beefb0ed18d93bee65a65
+  resolute: e5bc7b1d25b68113866e32b33b490355bb4801dc5b4f9561ea697afd905f36ed
+checkmk_signing_fingerprint: B1E7106575B723F00611C612434DAC48C4503261
 
 noc_source_dir: "{{ playbook_dir }}/../../.."
 noc_install_dir: /opt/noc-automation
