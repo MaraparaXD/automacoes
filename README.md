@@ -11,24 +11,31 @@ uso próprias.
 
 | Projeto | Área | O que faz | Stack |
 |---|---|---|---|
-| [`noc-automation`](./noc-automation) | Monitoramento | Detecta hosts em queda no Checkmk, valida a causa, avisa o cliente pelo WhatsApp e acompanha até a normalização | Python, SQLAlchemy, Pydantic, API REST do Checkmk, WhatsApp Cloud API, Docker, Ansible, pytest |
+| [`noc-automation`](./noc-automation) | Monitoramento | Detecta hosts em queda no Checkmk, valida a causa, avisa o cliente pelo WhatsApp e acompanha até a normalização | Python, SQLAlchemy, Pydantic, FastAPI, API REST do Checkmk, WhatsApp Cloud API, Docker, Ansible, pytest |
 | [`checkmk-pipeline`](./checkmk-pipeline) | CI/CD | Atualiza a versão de sites Checkmk em Docker Compose para centenas de clientes, com backup, health check e rollback automático | Python, Docker Compose, GitLab CI, Ansible/AWX, API REST do Checkmk, LDAP |
 
 ### noc-automation
 
+Projeto meu (versão 0.3), feito para deixar o meu trabalho no NOC mais fácil e, no futuro, dispensá-lo
+do trabalho repetitivo.
+
 **Problema:** quando um host cai, alguém precisa perceber, descobrir se a causa
-é o próprio host, um firewall ou uma VPN, avisar o cliente e lembrar de
-acompanhar o caso.
+é o próprio host, um firewall ou uma VPN, avisar o cliente, registrar tudo e
+lembrar de acompanhar o caso.
 
 **Solução:**
 
-- Valida a queda antes de agir e reúne em um só aviso os hosts afetados pela
-  mesma causa.
-- Não contata o cliente se um analista já assumiu o caso.
-- Avisa quando o host volta a comunicar e alerta a equipe se a queda se
-  prolonga.
-- O pacote opera somente em simulação. Um laboratório local em Docker permite
-  testar com um Checkmk de verdade.
+- Valida a queda de forma independente (ping, agente, serviços, hosts pai) antes de agir e reúne em
+  um só aviso os hosts afetados pela mesma causa.
+- Avisa o cliente pelo WhatsApp só quando a entrega é confirmada pelo webhook da Meta, sem nunca
+  repetir um envio.
+- Reconhece a queda no Checkmk, grava tag e comentários (inclusive a resposta do cliente) e chama o
+  NOC N1 se a queda se prolonga.
+- O pacote opera somente em simulação. Um laboratório local em Docker permite testar com um
+  Checkmk de verdade.
+- **Próximos passos:** IA para entender as respostas dos clientes e redigir as mensagens, rumo a
+  uma operação totalmente automática. Como testar, limitações e roadmap no
+  [README do projeto](./noc-automation).
 
 ```bash
 cd noc-automation
