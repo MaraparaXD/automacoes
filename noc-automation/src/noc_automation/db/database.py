@@ -33,14 +33,31 @@ class Database:
         inspector = inspect(self.engine)
         if inspector.has_table("notifications"):
             columns = {column["name"] for column in inspector.get_columns("notifications")}
-            if "provider_message_id" not in columns:
-                # Additive migration: NULL for historical rows; no queue replay or data rewrite.
-                with self.engine.begin() as connection:
+            with self.engine.begin() as connection:
+                if "provider_message_id" not in columns:
+                    # Additive migration: NULL for historical rows; no queue replay.
                     connection.execute(
                         text(
-                            "ALTER TABLE notifications "
-                            "ADD COLUMN provider_message_id VARCHAR(200)"
+                            "ALTER TABLE notifications ADD COLUMN provider_message_id VARCHAR(200)"
                         )
+                    )
+                added = [
+                    name
+                    for name in ("accepted_at", "delivered_at", "read_at")
+                    if name not in columns
+                ]
+                for name in added:
+                    connection.execute(
+                        text(f"ALTER TABLE notifications ADD COLUMN {name} DATETIME")
+                    )
+                if added:
+                    _migrate_legacy_sent(connection)
+        if inspector.has_table("provider_events"):
+            events = {column["name"] for column in inspector.get_columns("provider_events")}
+            if "text" not in events:
+                with self.engine.begin() as connection:
+                    connection.execute(
+                        text("ALTER TABLE provider_events ADD COLUMN text VARCHAR(1000)")
                     )
         Base.metadata.create_all(self.engine)
 
@@ -53,6 +70,34 @@ class Database:
     @property
     def display_url(self) -> str:
         return self.url.render_as_string(hide_password=True)
+
+
+def _migrate_legacy_sent(connection) -> None:
+    """Registros anteriores ao ciclo completo de estados.
+
+    ``SENT`` com identificador de mensagem significava apenas "a Meta aceitou": passa a
+    ``ACCEPTED`` e aguarda confirmação (ou o prazo, que o encaminha para revisão humana).
+    ``SENT`` sem identificador era uma entrega simulada, tratada como confirmada: passa a
+    ``DELIVERED`` com o mesmo horário, sem reabrir nenhum contato já realizado.
+    """
+    connection.execute(
+        text(
+            "UPDATE notifications SET status = 'ACCEPTED', accepted_at = sent_at "
+            "WHERE status = 'SENT' AND provider_message_id IS NOT NULL"
+        )
+    )
+    connection.execute(
+        text(
+            "UPDATE notifications SET status = 'DELIVERED', delivered_at = sent_at "
+            "WHERE status = 'SENT' AND provider_message_id IS NULL"
+        )
+    )
+    connection.execute(
+        text(
+            "UPDATE notifications SET accepted_at = sent_at "
+            "WHERE accepted_at IS NULL AND provider_message_id IS NOT NULL"
+        )
+    )
 
 
 def _configure_sqlite(connection, _record) -> None:

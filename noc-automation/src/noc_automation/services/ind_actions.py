@@ -23,6 +23,7 @@ _COMMENTS = (
     ActionType.IND_CONTACT_COMMENT,
     ActionType.IND_ANALYST_NOTE,
     ActionType.IND_RECOVERY_COMMENT,
+    ActionType.IND_CLIENT_REPLY,
 )
 
 
@@ -38,8 +39,15 @@ class IndActionService:
         self.ind, self.notifications = ind, notifications
         self.journal, self.clock, self.settings = journal, clock, settings
 
-    def enqueue(self, ctx: CycleContext, incident: Incident, type_: ActionType, value: str) -> None:
-        key = f"{type_}:{incident.id}"
+    def enqueue(
+        self,
+        ctx: CycleContext,
+        incident: Incident,
+        type_: ActionType,
+        value: str,
+        suffix: str = "",
+    ) -> None:
+        key = f"{type_}:{incident.id}" + (f":{suffix}" if suffix else "")
         if any(a.key == key for a in incident.actions):
             return
         incident.actions.append(
@@ -85,6 +93,7 @@ class IndActionService:
                 ActionType.IND_CONTACT_COMMENT: f"Comentário IND gerado: {action.value}",
                 ActionType.IND_ANALYST_NOTE: f"Comentário IND gerado: {action.value}",
                 ActionType.IND_RECOVERY_COMMENT: f"Comentário IND gerado: {action.value}",
+                ActionType.IND_CLIENT_REPLY: f"Comentário IND gerado: {action.value}",
                 ActionType.IND_TAG_UPDATE: f"Tag '{action.value}' sugerida",
                 ActionType.IND_TAG_RESTORE: "Restauração da tag anterior sugerida: "
                 + (f"'{action.value}'" if action.value else "sem tag"),

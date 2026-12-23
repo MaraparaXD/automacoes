@@ -9,14 +9,21 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
 
 from noc_automation.clock import Clock
 from noc_automation.config import Settings
 from noc_automation.db.models import Client, Incident, IncidentGroup, Notification
-from noc_automation.domain.enums import CLIENT_KINDS, Channel, NotificationKind, NotificationStatus
+from noc_automation.domain.enums import (
+    AWAITING_DELIVERY,
+    CLIENT_KINDS,
+    CONFIRMED_STATUSES,
+    Channel,
+    NotificationKind,
+    NotificationStatus,
+)
 from noc_automation.logging_setup import DRY_RUN, mask_contact
 from noc_automation.providers.base import (
     AlertProvider,
@@ -55,6 +62,8 @@ class NotificationService:
         self.journal, self.clock = journal, clock
         self.contact_retry = timedelta(minutes=settings.contact_retry_minutes)
         self.contact_max_attempts = settings.contact_max_attempts
+        self.alert_max_attempts = settings.alert_max_attempts
+        self.confirmation_timeout = timedelta(minutes=settings.delivery_confirmation_minutes)
         # Reação ao resultado do envio, executada na mesma transação que o registra.
         self.handlers: dict[NotificationKind, Handler] = {}
 
@@ -105,7 +114,7 @@ class NotificationService:
             .where(
                 Notification.id == notification.id,
                 Notification.status.in_([Status.PENDING, Status.FAILED]),
-                Notification.attempts < self.contact_max_attempts,
+                Notification.attempts < self._max_attempts(notification),
             )
             .values(
                 status=Status.SENDING,
@@ -121,7 +130,7 @@ class NotificationService:
         try:
             provider_message_id = provider.send(notification.key, recipient, notification.body)
         except RetryableDeliveryError as exc:
-            self._settle(ctx, notification, Status.FAILED, str(exc))
+            self.settle(ctx, notification, Status.FAILED, str(exc))
             if exc.retry_after is not None:
                 notification.next_attempt_at = max(
                     notification.next_attempt_at,
@@ -129,7 +138,7 @@ class NotificationService:
                 )
                 ctx.session.commit()
         except DeliveryError as exc:
-            self._settle(ctx, notification, Status.UNKNOWN, str(exc))
+            self.settle(ctx, notification, Status.UNKNOWN, str(exc))
         except Exception as exc:
             # Resultado desconhecido: permanece SENDING e é resolvido no próximo ciclo.
             log.warning("Envio sem confirmação (%s): %s", notification.key, exc)
@@ -139,10 +148,34 @@ class NotificationService:
             ctx.session.commit()
         else:
             if provider_message_id:
+                # O aceite HTTP não é entrega: aguarda o evento do provedor (webhook).
                 notification.provider_message_id = provider_message_id
-                self._settle(ctx, notification, Status.ACCEPTED)
+                self.settle(ctx, notification, Status.ACCEPTED)
             else:
-                self._settle(ctx, notification, Status.SENT)
+                # Provedor simulado: sem identificador, a entrega é imediata.
+                self.settle(ctx, notification, Status.DELIVERED)
+
+    def expire_unconfirmed(self, ctx: CycleContext) -> None:
+        """Mensagem aceita que não foi confirmada no prazo vai para análise humana.
+
+        Nunca é reenviada: a entrega é desconhecida e uma segunda mensagem poderia duplicá-la.
+        """
+        limit = self.confirmation_timeout
+        waiting = ctx.session.scalars(
+            select(Notification).where(Notification.status.in_(AWAITING_DELIVERY))
+        ).all()
+        for notification in waiting:
+            since = notification.accepted_at or notification.sent_at or notification.last_attempt_at
+            if since is None or ctx.now - since < limit:
+                continue
+            with ctx.guard(f"prazo de confirmação {notification.key}"):
+                minutes = int(limit.total_seconds() // 60)
+                self.settle(
+                    ctx,
+                    notification,
+                    Status.UNKNOWN,
+                    f"entrega não confirmada em {minutes} min; análise humana necessária",
+                )
 
     def resolve_in_doubt(self, ctx: CycleContext) -> None:
         """Resolve envios interrompidos por queda do processo ou falta de resposta."""
@@ -154,28 +187,30 @@ class NotificationService:
                 found = self._provider(notification).lookup(notification.key)
                 log.warning("Envio interrompido (%s): provedor informa %s", notification.key, found)
                 if found is DeliveryStatus.DELIVERED:
-                    self._settle(ctx, notification, Status.SENT)
+                    self.settle(ctx, notification, Status.DELIVERED)
                 elif found is DeliveryStatus.ACCEPTED:
                     notification.status = Status.ACCEPTED
+                    notification.accepted_at = self.clock.now()
+                    notification.sent_at = notification.last_attempt_at
                     notification.next_attempt_at = None
                     ctx.session.commit()
                 elif found is DeliveryStatus.NOT_FOUND:
-                    self._settle(ctx, notification, Status.FAILED, "envio interrompido")
+                    self.settle(ctx, notification, Status.FAILED, "envio interrompido")
                 else:
-                    self._settle(ctx, notification, Status.UNKNOWN, "entrega não confirmada")
+                    self.settle(ctx, notification, Status.UNKNOWN, "entrega não confirmada")
 
     def retry_internal(self, ctx: CycleContext) -> None:
         exhausted = ctx.session.scalars(
             select(Notification).where(
                 Notification.channel == Channel.INTERNAL,
                 Notification.status == Status.FAILED,
-                Notification.attempts >= self.contact_max_attempts,
+                Notification.attempts >= self.alert_max_attempts,
                 Notification.next_attempt_at <= self.clock.now(),
             )
         ).all()
         for notification in exhausted:
             with ctx.guard(f"revisão do alerta interno {notification.key}"):
-                self._settle(
+                self.settle(
                     ctx,
                     notification,
                     Status.UNKNOWN,
@@ -185,46 +220,66 @@ class NotificationService:
             select(Notification).where(
                 Notification.channel == Channel.INTERNAL,
                 Notification.status.in_([Status.PENDING, Status.FAILED]),
-                (Notification.next_attempt_at.is_(None)
-                 | (Notification.next_attempt_at <= self.clock.now())),
-                Notification.attempts < self.contact_max_attempts,
+                (
+                    Notification.next_attempt_at.is_(None)
+                    | (Notification.next_attempt_at <= self.clock.now())
+                ),
+                Notification.attempts < self.alert_max_attempts,
             )
         ).all()
         for notification in pending:
             with ctx.guard(f"alerta interno {notification.key}"):
                 self.dispatch(ctx, notification)
 
+    def _max_attempts(self, notification: Notification) -> int:
+        internal = notification.channel is Channel.INTERNAL
+        return self.alert_max_attempts if internal else self.contact_max_attempts
+
     def _provider(self, notification: Notification) -> MessageProvider:
         return self.alerts if notification.channel is Channel.INTERNAL else self.whatsapp
 
-    def _settle(
+    def settle(
         self,
         ctx: CycleContext,
         notification: Notification,
         status: NotificationStatus,
         error: str | None = None,
+        *,
+        at: datetime | None = None,
     ) -> None:
+        """Grava o resultado. ``at`` é o horário do fato, quando o provedor o informa."""
         now = self.clock.now()
         internal = notification.channel is Channel.INTERNAL
         notification.status = status
         notification.last_error = error
         # Em um envio interrompido, vale o horário da tentativa, não o da conferência.
-        notification.sent_at = notification.last_attempt_at if status is Status.SENT else None
+        if status in AWAITING_DELIVERY or status in CONFIRMED_STATUSES:
+            notification.sent_at = notification.sent_at or notification.last_attempt_at
+        if status is Status.ACCEPTED:
+            notification.accepted_at = notification.accepted_at or now
+        if status in CONFIRMED_STATUSES:
+            notification.delivered_at = (
+                notification.delivered_at or at or notification.last_attempt_at
+            )
+        if status is Status.READ:
+            notification.read_at = notification.read_at or at or now
         notification.next_attempt_at = (
             now + self._retry_delay(notification.attempts) if status is Status.FAILED else None
         )
         if status is Status.ACCEPTED:
             log.info("Provedor aceitou %s; aguardando confirmação de entrega", notification.key)
-        elif status is Status.SENT and internal:
+        elif status in AWAITING_DELIVERY:
+            log.info("Provedor informa %s para %s", status, notification.key)
+        elif status in CONFIRMED_STATUSES and internal:
             log.warning("%s", notification.body)
-        elif status is Status.SENT:
+        elif status in CONFIRMED_STATUSES:
             channel = "grupo" if notification.channel is Channel.WHATSAPP_GROUP else "individual"
             simulated = self.whatsapp.simulated
             log.log(
                 DRY_RUN if simulated else logging.INFO,
                 "WhatsApp simulado (%s, %s). NENHUMA mensagem real foi enviada:\n%s"
                 if simulated
-                else "WhatsApp REAL aceito pelo provedor (%s, %s):\n%s",
+                else "WhatsApp REAL com entrega confirmada (%s, %s):\n%s",
                 channel,
                 notification.recipient,
                 notification.body,
@@ -232,6 +287,20 @@ class NotificationService:
             )
         else:
             log.warning("Falha no envio %s: %s", notification.key, error)
+        if internal and status is Status.UNKNOWN:
+            # O canal de alertas falhou: o aviso vai para o log e a auditoria, nunca para um
+            # novo alerta pelo mesmo canal (evita laço de alertas sobre alertas).
+            log.error(
+                "ALERTA INTERNO NÃO ENTREGUE (%s): revisão humana necessária. Conteúdo:\n%s",
+                notification.key,
+                notification.body,
+            )
+            self.journal.audit(
+                ctx.session,
+                "INTERNAL_ALERT_UNDELIVERED",
+                f"{notification.key}: {error or notification.last_error}",
+                cycle_id=ctx.cycle_id,
+            )
         self.journal.audit(
             ctx.session,
             f"{notification.kind}_{status}",
@@ -241,7 +310,7 @@ class NotificationService:
             cycle_id=ctx.cycle_id,
         )
         handler = self.handlers.get(notification.kind)
-        if handler is not None and status is not Status.ACCEPTED:
+        if handler is not None and status not in AWAITING_DELIVERY:
             handler(ctx, notification)
         ctx.session.commit()
 

@@ -38,6 +38,7 @@ from noc_automation.safety import require_simulated
 from noc_automation.services.contact import ContactService
 from noc_automation.services.context import CycleContext, Journal, LockLostError
 from noc_automation.services.correlation import CachedProbes, Correlator
+from noc_automation.services.delivery import DeliveryService
 from noc_automation.services.ind_actions import IndActionService
 from noc_automation.services.messages import MessageBuilder, MessageTemplates
 from noc_automation.services.notifications import NotificationService
@@ -98,6 +99,9 @@ class NocEngine:
         self.actions = IndActionService(
             providers.ind, self.notifications, self.journal, clock, settings
         )
+        self.deliveries = DeliveryService(
+            self.notifications, self.journal, clock, actions=self.actions, messages=messages
+        )
         self.contacts = ContactService(
             self.notifications, self.actions, messages, self.journal, clock, settings
         )
@@ -152,7 +156,10 @@ class NocEngine:
         }
         probes = CachedProbes(self.providers.probes)
 
+        # Eventos do provedor primeiro: confirmação dentro do prazo vale mais que o vencimento.
+        self.deliveries.process_events(ctx)
         self.notifications.resolve_in_doubt(ctx)
+        self.notifications.expire_unconfirmed(ctx)
         self._check_sites(ctx)
         for snap in snapshots.values():
             with ctx.guard(f"host {snap.key}"):

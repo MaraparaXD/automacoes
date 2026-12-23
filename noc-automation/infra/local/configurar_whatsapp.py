@@ -1,68 +1,34 @@
-"""Configura e testa o envio pela API oficial do WhatsApp, para um número de teste.
+"""Grava o SEU número de teste no arquivo de segredos do WhatsApp.
 
-python infra/local/configurar_whatsapp.py           pede os dados, grava e testa
-python infra/local/configurar_whatsapp.py --testar  só envia outro teste
+python infra/local/configurar_whatsapp.py              pergunta o número e grava
+python infra/local/configurar_whatsapp.py 5511912345678  grava o número informado
 
-O token não aparece na tela e fica em infra/local/whatsapp.env, que não deve ser versionado.
+O arquivo (secrets\\whatsapp.env) já contém token, Phone Number ID e
+App Secret; aqui só se define o destinatário único da homologação. Nada é enviado. Para enviar
+o modelo hello_world: python infra/local/homologacao.py hello
 """
 
-import getpass
 import re
 import sys
 
-from integracoes import CONFIG_FILE, WhatsAppConfig, post_message
-
-from noc_automation.providers.base import ProviderError
-
-TEXT = "*[TESTE]* NOC Automation: o envio de mensagens está funcionando."
+from integracoes import CONFIG_FILE, WhatsAppConfig
 
 
-def ask() -> WhatsAppConfig:
-    print("Dados da tela 'API Setup' (Configuração da API) do seu app na Meta.\n")
-    while True:
-        phone_id = input("ID do número de telefone (Phone number ID): ").strip()
-        number = re.sub(r"\D", "", input("Seu WhatsApp, com 55 e DDD: "))
-        token = getpass.getpass("Token de acesso (não aparece ao colar): ").strip()
-        try:
-            return WhatsAppConfig(token, phone_id, number)
-        except ValueError as error:
-            print(f"\nDados inválidos: {error}. Tente de novo.\n")
-
-
-def main() -> int:
-    if sys.argv[1:] == ["--testar"]:
-        config = WhatsAppConfig.load()
-    elif not sys.argv[1:]:
-        config = ask()
-        config.save()
-        print(f"Configuração gravada em {CONFIG_FILE}")
-    else:
-        raise SystemExit(__doc__)
-
-    try:
-        post_message(
-            config,
-            {
-                "type": "template",
-                "template": {"name": "hello_world", "language": {"code": "en_US"}},
-            },
-        )
-        print(f"\n1/2 Modelo 'hello_world' aceito pela Meta para {config.masked_number}.")
-    except ProviderError as error:
-        print(f"\n1/2 O modelo de teste falhou: {error}")
+def main(args: list[str]) -> int:
+    if not CONFIG_FILE.exists():
+        print(f"Arquivo de segredos ausente: {CONFIG_FILE}. Veja o README (Envio real).")
         return 1
-    print("Quando ele chegar no seu WhatsApp, RESPONDA com qualquer texto (ex.: oi).")
-    print("A resposta libera mensagens de texto livre por 24 horas.")
-    input("Depois de responder, tecle Enter aqui... ")
-    try:
-        post_message(config, {"type": "text", "text": {"preview_url": False, "body": TEXT}})
-    except ProviderError as error:
-        print(f"2/2 O texto livre falhou: {error}")
+    number = re.sub(r"\D", "", args[0] if args else input("Seu WhatsApp, com país e DDD: "))
+    if not re.fullmatch(r"\d{11,15}", number):
+        print("Número inválido: use só dígitos, com país e DDD. Exemplo: 5511912345678")
         return 1
-    print("2/2 Texto aceito pela Meta. Se ele NÃO chegar, a janela de 24 horas não abriu.")
-    print("\nPara usar: python infra/local/automacao.py --whatsapp")
+    lines = CONFIG_FILE.read_text(encoding="utf-8").splitlines()
+    kept = [line for line in lines if not line.startswith("WHATSAPP_TEST_NUMBER=")]
+    CONFIG_FILE.write_text("\n".join([*kept, f"WHATSAPP_TEST_NUMBER={number}"]) + "\n", "utf-8")
+    config = WhatsAppConfig.load()  # valida o conjunto, sem imprimir segredos
+    print(f"Número de teste gravado: {config.masked_number}. Próximo passo: hello.")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

@@ -17,11 +17,11 @@ from noc_automation.config import Settings
 from noc_automation.db.database import Database
 from noc_automation.db.models import Incident, Interaction, Notification, SimulatedAction
 from noc_automation.domain.enums import (
+    CONFIRMED_STATUSES,
     ActionStatus,
     ActionType,
     IncidentState,
     NotificationKind,
-    NotificationStatus,
 )
 from noc_automation.inventory import load_inventory
 from noc_automation.simulation.scenarios import Check, Scenario
@@ -58,7 +58,7 @@ class Outcome:
         return list(
             self.session.scalars(
                 select(Notification).where(
-                    Notification.kind == kind, Notification.status == NotificationStatus.SENT
+                    Notification.kind == kind, Notification.status.in_(CONFIRMED_STATUSES)
                 )
             )
         )

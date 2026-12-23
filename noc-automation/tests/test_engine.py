@@ -110,7 +110,7 @@ def test_notification_claimed_elsewhere_is_not_sent(lab):
     with lab.database.session() as session:
         contact = session.scalar(select(Notification).where(Notification.kind == K.CLIENT_CONTACT))
         ctx = SimpleNamespace(session=session, cycle_id="x")
-        for status in (NotificationStatus.SENT, NotificationStatus.SENDING):
+        for status in (NotificationStatus.DELIVERED, NotificationStatus.SENDING):
             contact.status = status
             session.commit()
             lab.engine.notifications.dispatch(ctx, contact)
@@ -597,7 +597,7 @@ def test_group_followup_lists_only_hosts_still_down(lab):
     lab.up("cedro-fw01", "srv-app01")
     lab.run(245, step=5)
     alerts = lab.notifications(K.FOLLOWUP)
-    assert len(alerts) == 1 and alerts[0].status == NotificationStatus.SENT
+    assert len(alerts) == 1 and alerts[0].status == NotificationStatus.DELIVERED
     assert "srv-db01" in alerts[0].body and "srv-app01" not in alerts[0].body
     assert lab.state("srv-db01") == S.FOLLOWUP_NOTIFIED
 
@@ -611,7 +611,7 @@ def test_followup_waits_for_reliable_data(lab):
     assert lab.notifications(K.FOLLOWUP)[0].status == NotificationStatus.SCHEDULED
     lab.world.host("srv-app01").frozen_at = None
     lab.run(5, step=5)
-    assert lab.notifications(K.FOLLOWUP)[0].status == NotificationStatus.SENT
+    assert lab.notifications(K.FOLLOWUP)[0].status == NotificationStatus.DELIVERED
 
 
 def test_late_host_after_group_alert_gets_its_own_deadline(lab):
@@ -689,7 +689,7 @@ def test_every_decision_is_audited_without_repetition(lab):
     lab.run(30)
     assert len(lab.audit("WAITING_THRESHOLD")) == 1
     assert len(lab.audit("CONFIRMED")) == 1
-    assert len(lab.audit("CLIENT_CONTACT_SENT")) == 1
+    assert len(lab.audit("CLIENT_CONTACT_DELIVERED")) == 1
 
 
 # --- Regras definidas pela operação ------------------------------------------------------

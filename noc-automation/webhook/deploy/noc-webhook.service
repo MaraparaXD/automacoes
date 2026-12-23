@@ -1,0 +1,39 @@
+# Serviço do webhook da WhatsApp Cloud API. Escuta SOMENTE em loopback (8081 público via Nginx,
+# 8082 interno via túnel SSH). Instalar em /etc/systemd/system/noc-webhook.service.
+[Unit]
+Description=NOC Automation - webhook da WhatsApp Cloud API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=noc-webhook
+Group=noc-webhook
+WorkingDirectory=/opt/noc-webhook
+Environment=PYTHONPATH=/opt/noc-webhook/src
+# Segredos: arquivo 0640 root:noc-webhook, fora do repositório e do diretório da aplicação.
+ExecStart=/opt/noc-webhook/.venv/bin/python -m noc_webhook serve --env-file /etc/noc-webhook/webhook.env
+Restart=on-failure
+RestartSec=5
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+# Limites: a VPS tem 4 GB e outras aplicações.
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=64
+
+# Endurecimento
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+StateDirectory=noc-webhook
+ReadWritePaths=/var/lib/noc-webhook
+
+[Install]
+WantedBy=multi-user.target

@@ -10,6 +10,7 @@ from noc_automation.clock import Clock
 from noc_automation.config import Settings
 from noc_automation.db.models import Incident
 from noc_automation.domain.enums import (
+    CONFIRMED_STATUSES,
     ActionStatus,
     ActionType,
     IncidentState,
@@ -88,7 +89,7 @@ class RecoveryService:
     def _schedule_client_notice(self, ctx: CycleContext, incident: Incident) -> None:
         """Avisa o cliente quando TODOS os hosts do mesmo contato voltaram a comunicar."""
         contact = incident.contact
-        if contact is None or contact.status is not NotificationStatus.SENT:
+        if contact is None or contact.status not in CONFIRMED_STATUSES:
             return
         if any(i.closed_at is None for i in contact.incidents):
             log.info(

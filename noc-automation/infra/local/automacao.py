@@ -6,8 +6,12 @@
 Lê os hosts, quedas, manutenções, reconhecimentos e comentários do Checkmk local. Sem opções,
 nada é enviado nem gravado fora daqui.
 
---whatsapp   envia as mensagens pela API da Meta, TODAS para o seu número de teste
---comentar   grava os comentários do IND no host, no Checkmk do laboratório
+--whatsapp   envia as mensagens ao cliente E os alertas do NOC N1 pela API da Meta, TODOS para o
+             seu número de teste (rótulos [TESTE - NOC-ATENDIMENTO] e [TESTE - NOC N1])
+--comentar   grava os comentários e a tag do IND no host, no Checkmk do laboratório
+
+Estado e razão de envios pertencem ao AMBIENTE (offline ou lab-real), não à combinação de opções:
+ligar ou desligar --comentar nunca reenvia uma mensagem de uma ocorrência já atendida.
 
 Cada host pertence ao cliente cujo grupo de contato está associado a ele no Checkmk. Hosts
 sem cliente, ou com mais de um, são ignorados.
@@ -16,21 +20,34 @@ sem cliente, ou com mais de um, são ignorados.
 import argparse
 import sys
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
 import lab
-from integracoes import CheckmkIndProvider, MetaMessenger, WhatsAppConfig, network_allowed
+from integracoes import (
+    ALERT_LABEL,
+    CLIENT_LABEL,
+    CheckmkIndProvider,
+    MetaMessenger,
+    SendLedger,
+    WhatsAppConfig,
+    network_allowed,
+)
+from sondas import LabProbeProvider
+from sqlalchemy import select
 
 from noc_automation.app import build_engine, run_service
 from noc_automation.clock import Clock, SystemClock
 from noc_automation.config import Settings
 from noc_automation.db.database import Database
-from noc_automation.domain.enums import HostState, HostType, StateType
+from noc_automation.db.models import Notification
+from noc_automation.domain.enums import HostState, HostType, NotificationKind, StateType
 from noc_automation.domain.models import Acknowledgement, Comment, Downtime, HostKey
 from noc_automation.inventory import ClientEntry, HostEntry, Inventory, SiteEntry
 from noc_automation.logging_setup import make_console, setup_logging
 from noc_automation.safety import SafetyError, authorize_lab_provider
+from noc_automation.services.delivery import conversation_window_open
 from noc_automation.simulation.world import SimulatedWorld
 
 LAB_DATA = lab.ROOT.parents[1] / "data" / "laboratorio"
@@ -57,27 +74,62 @@ def moment(timestamp: float) -> datetime:
     return datetime.fromtimestamp(timestamp, UTC)
 
 
-def runtime_paths(*, whatsapp: bool, comentar: bool) -> tuple[Path, Path]:
-    """Keep persisted state, locks, message IDs, and logs isolated by execution profile."""
-    profile = {
-        (False, False): "offline",
-        (True, False): "meta-test",
-        (False, True): "checkmk-write",
-        (True, True): "meta-checkmk-write",
-    }[(whatsapp, comentar)]
-    return LAB_DATA / profile, LAB_LOGS / profile
+def environment_for(*, whatsapp: bool) -> str:
+    """O ambiente depende do PROVEDOR de mensagens, nunca do conjunto de opções.
+
+    ``offline``: mensagens simuladas, nada sai. ``lab-real``: WhatsApp real de teste. Todas as
+    execuções do mesmo ambiente compartilham banco, trava de ciclo e razão de envios; assim
+    nenhuma combinação de opções (``--comentar``, prazos) repete uma mensagem já enviada.
+    """
+    return "lab-real" if whatsapp else "offline"
+
+
+def runtime_paths(*, whatsapp: bool, comentar: bool = False) -> tuple[Path, Path]:
+    """Pastas de dados e de logs do ambiente. ``comentar`` não muda o ambiente."""
+    environment = environment_for(whatsapp=whatsapp)
+    return LAB_DATA / environment, LAB_LOGS / environment
+
+
+def stable_reference(database: Database) -> Callable[[str], str]:
+    """Identifica o FATO (tipo, cliente, hosts e início da queda), não a linha do banco.
+
+    O razão de envios usa isso, e não o número da notificação, para que recriar o banco da
+    aplicação ou trocar parâmetros não faça a mesma queda ser comunicada outra vez.
+    """
+
+    def resolve(reference: str) -> str:
+        with database.session() as session:
+            notification = session.scalar(select(Notification).where(Notification.key == reference))
+            if notification is None or not notification.incidents:
+                return reference
+            facts = sorted(
+                f"{i.host.name}@{i.down_since:%Y%m%dT%H%M%SZ}" for i in notification.incidents
+            )
+            client = notification.client.code if notification.client else "-"
+            ref = f"{notification.kind}|{client}|{'+'.join(facts)}"
+            if notification.kind in (NotificationKind.MANUAL_REVIEW, NotificationKind.FOLLOWUP):
+                # Revisões e acompanhamentos podem se repetir para os mesmos hosts, com
+                # numeração própria (rodada, sequência).
+                ref += f"|{notification.key.rsplit(':', 1)[-1]}"
+            return ref
+
+    return resolve
 
 
 def read_inventory() -> Inventory:
-    """Monta clientes e hosts a partir do Checkmk. Os telefones são fictícios (DDD 00)."""
+    """Monta clientes e hosts a partir do Checkmk.
+
+    O telefone (fictício, DDD 00) vem do usuário de cada cliente.
+    """
     _, found = lab.api("GET", "/domain-types/contact_group_config/collections/all")
     groups = {g["id"]: g["title"] for g in found["value"] if g["id"] not in INTERNAL_GROUPS}
     by_name = sorted(groups.items(), key=lambda item: item[0].lower())
+    phones = lab.client_phones()  # "Pager address" do usuário de cada cliente no Checkmk
     clients = [
         ClientEntry(
             code=group.upper(),
             name=title,
-            phone=f"+55009{number:08d}",
+            phone=phones.get(group) or lab.client_phone(number),
             auto_contact_allowed=True,
         )
         for number, (group, title) in enumerate(by_name, start=1)
@@ -96,6 +148,7 @@ def read_inventory() -> Inventory:
                 client=owners[0].upper(),
                 type=HostType.FIREWALL if firewall else HostType.GENERIC,
                 parents=host["parents"],
+                services=["cmk-agent-ctl"],  # processo que as sondas conferem em cada host
             )
         )
     return Inventory(
@@ -162,13 +215,23 @@ class CheckmkWorld(SimulatedWorld):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="NOC Automation no laboratório Checkmk")
-    parser.add_argument("--minutos", type=int, default=2, help="queda mínima para contato")
     parser.add_argument(
-        "--ticket-minutos", type=int, default=5, help="espera pelo alerta de ticket (real: 5 h)"
+        "--minutos", type=int, default=15, help="queda mínima para o noc-atendimento contatar"
+    )
+    parser.add_argument(
+        "--ticket-minutos",
+        type=int,
+        default=15,
+        help="espera, após o contato, pelo aviso ao NOC N1 (15 + 15 = 30 min de queda)",
     )
     parser.add_argument("--ciclos", type=int, help="encerra após N ciclos")
     parser.add_argument(
         "--whatsapp", action="store_true", help="envia de verdade, só para o número de teste"
+    )
+    parser.add_argument(
+        "--sondas-simuladas",
+        action="store_true",
+        help="não testa ping/agente/serviços por conta própria; usa o estado do Checkmk",
     )
     parser.add_argument(
         "--comentar", action="store_true", help="grava os comentários no Checkmk do laboratório"
@@ -203,20 +266,43 @@ def main() -> int:
         print(f"{client.code} ({client.name}): {', '.join(names) or 'nenhum host'}")
     world = CheckmkWorld(inventory, clock, data_dir / "mundo.json")
     world.restore()
+    database = Database(settings.database_url)
     replacements: dict = {"ind": CheckmkIndProvider(world, write=args.comentar)}
+    if not args.sondas_simuladas:
+        # Ping, agente e serviços testados de verdade, a partir da rede do laboratório.
+        replacements["probes"] = LabProbeProvider()
     if config is not None:
         names = {c.phone: c.name for c in inventory.clients}
-        messenger = MetaMessenger(config, names, data_dir / "whatsapp_enviadas.json")
-        # Keep internal alerts on the local simulated provider to avoid recursive sends.
-        replacements |= {"whatsapp": messenger}
-        print(f"WhatsApp REAL ligado: tudo vai para o número de teste {config.masked_number}.")
+        ledger = SendLedger(data_dir / "ledger.db", environment_for(whatsapp=True))
+        resolve = stable_reference(database)
+
+        def window_open() -> bool:
+            with database.session() as session:
+                return conversation_window_open(session, config.test_number, clock.now())
+
+        # Clientes e NOC N1 usam o mesmo razão e o mesmo destino, com rótulos diferentes. Uma
+        # falha do canal do NOC N1 NÃO gera novo alerta: segue o limite de tentativas e,
+        # esgotado, vai para a revisão humana (log e auditoria).
+        replacements |= {
+            "whatsapp": MetaMessenger(
+                config, names, ledger, label=CLIENT_LABEL, kind="client",
+                resolve_ref=resolve, window_open=window_open,
+            ),
+            "alerts": MetaMessenger(
+                config, names, ledger, label=ALERT_LABEL, kind="noc-n1",
+                resolve_ref=resolve, window_open=window_open,
+            ),
+        }  # fmt: skip
+        print(
+            "WhatsApp REAL ligado: clientes e NOC N1 recebem apenas no número "
+            f"{config.masked_number}."
+        )
     else:
         print("WhatsApp simulado: nada será enviado.")
     if args.comentar:
-        print("Comentários serão gravados no Checkmk do laboratório.")
+        print("Comentários e tag serão gravados no Checkmk do laboratório.")
     for provider in replacements.values():
         authorize_lab_provider(provider)
-    database = Database(settings.database_url)
     try:
         engine = build_engine(settings, clock, database, world, **replacements)
         run_service(engine, settings.check_interval_seconds, args.ciclos)

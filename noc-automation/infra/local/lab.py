@@ -83,7 +83,7 @@ def api(method: str, path: str, body: dict | None = None, ok: tuple[int, ...] = 
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=90) as response:
+        with urllib.request.urlopen(request, timeout=90) as response:  # nosec B310 (http em loopback fixo)
             status, raw = response.status, response.read()
     except urllib.error.HTTPError as error:
         status, raw = error.code, error.read()
@@ -120,6 +120,88 @@ def contact_groups() -> dict[str, str]:
     """Grupos já existentes, pelo nome em minúsculas."""
     _, found = api("GET", "/domain-types/contact_group_config/collections/all")
     return {group["id"].lower(): group["id"] for group in found["value"]}
+
+
+USERS_FILE = ROOT.parents[1] / "secrets" / "checkmk-usuarios.env"
+
+
+def client_phone(index: int) -> str:
+    """Telefone fictício (DDD 00) do cliente de número ``index`` (1, 2, ...), nunca discável."""
+    return f"+55009{index:08d}"
+
+
+def tester_phone() -> str | None:
+    """Número de teste do dono do laboratório (``WHATSAPP_TEST_NUMBER``), se já preenchido.
+
+    Ele vale como "Pager address" dos usuários dos clientes: assim quem valida o laboratório
+    recebe as mensagens de todos os clientes no próprio WhatsApp. O número fica só em ``secrets/``.
+    """
+    file = ROOT.parents[1] / "secrets" / "whatsapp.env"
+    if not file.exists():
+        return None
+    for line in file.read_text(encoding="utf-8").splitlines():
+        if line.startswith("WHATSAPP_TEST_NUMBER="):
+            digits = "".join(ch for ch in line.split("=", 1)[1] if ch.isdigit())
+            return f"+{digits}" if digits else None
+    return None
+
+
+def create_client_users() -> None:
+    """Um usuário do Checkmk por cliente: vê só os hosts do seu grupo e guarda o telefone
+    (``Pager address``) que a automação usa para diferenciar os clientes.
+
+    As senhas são geradas na primeira criação e guardadas em ``secrets/`` (fora do Git).
+    Um usuário que já existe não é alterado.
+    """
+    groups = sorted(g for g in contact_groups().values() if g.startswith("cliente"))
+    kept = {}
+    if USERS_FILE.exists():
+        for line in USERS_FILE.read_text(encoding="utf-8").splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                kept[key.strip()] = value.strip()
+    for number, group in enumerate(groups, start=1):
+        phone = tester_phone() or client_phone(number)
+        status, current = api("GET", f"/objects/user_config/{group}", ok=(200, 404))
+        if status == 200:
+            if current["extensions"].get("pager_address") != phone:
+                api("PUT", f"/objects/user_config/{group}", {"pager_address": phone})
+                print(f"Usuário {group}: Pager address atualizado.")
+            continue
+        password = secrets.token_urlsafe(18)
+        api(
+            "POST",
+            "/domain-types/user_config/collections/all",
+            {
+                "username": group,
+                "fullname": f"Cliente Teste {group[-2:]}",
+                "auth_option": {"auth_type": "password", "password": password},
+                "disable_login": False,
+                "contact_options": {"email": f"{group}@example.invalid"},
+                "pager_address": phone,
+                "roles": ["user"],
+                "contactgroups": [group],
+            },
+        )
+        kept[group.upper()] = password
+        print(f"Usuário {group} criado (grupo de contato {group}).")
+    USERS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    USERS_FILE.write_text(
+        "# Senhas dos usuários dos clientes no Checkmk. NAO versionar.\n"
+        + "".join(f"{key}={value}\n" for key, value in sorted(kept.items())),
+        encoding="utf-8",
+    )
+
+
+def client_phones() -> dict[str, str]:
+    """Telefone (``Pager address``) de cada usuário de cliente, pelo nome do grupo."""
+    _, found = api("GET", "/domain-types/user_config/collections/all")
+    phones = {}
+    for user in found["value"]:
+        extension = user["extensions"]
+        if extension.get("pager_address"):
+            phones[user["id"]] = extension["pager_address"]
+    return phones
 
 
 def create_missing_hosts() -> None:
@@ -204,6 +286,7 @@ def up() -> None:
     wait_for_site()
     start_hosts()
     create_missing_hosts()
+    create_client_users()
     activate()
     for name in HOSTS:
         register_agent(name)
@@ -263,6 +346,7 @@ def recover(target: str) -> None:
 COMMANDS = {
     "subir": up,
     "situacao": show_status,
+    "usuarios": lambda: (create_client_users(), activate()),
     "parar": lambda: compose("stop"),
     "apagar": lambda: compose("down", "--volumes", "--rmi", "local"),
 }

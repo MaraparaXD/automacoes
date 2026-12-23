@@ -22,7 +22,12 @@ from noc_automation.clock import SystemClock
 from noc_automation.config import Settings
 from noc_automation.db.database import LOCK_NAME, Database
 from noc_automation.db.models import Client, CycleLock, Host, Incident, Interaction, Notification
-from noc_automation.domain.enums import IncidentState, NotificationKind, NotificationStatus
+from noc_automation.domain.enums import (
+    CONFIRMED_STATUSES,
+    IncidentState,
+    NotificationKind,
+    NotificationStatus,
+)
 from noc_automation.logging_setup import make_console, setup_logging
 from noc_automation.safety import SafetyError, assert_simulation_only, install_network_guard
 from noc_automation.services.context import Journal
@@ -311,7 +316,7 @@ def _show_incident(
     if incident.contact is not None:
         related[incident.contact.id] = incident.contact
     for _, n in sorted(related.items()):
-        when = n.sent_at or n.scheduled_for or n.created_at
+        when = n.delivered_at or n.sent_at or n.scheduled_for or n.created_at
         title = f"{n.kind} | {n.status} | {timeutils.full(when, tz)} | {n.recipient}"
         body = n.body or "(o texto é gerado no vencimento do prazo)"
         if n.ticket_suggestion:
@@ -391,7 +396,7 @@ def _report(args: argparse.Namespace, settings: Settings, console: Console) -> i
 def _report_content(session: Session, settings: Settings) -> list:
     incidents = session.scalars(select(Incident)).all()
     notifications = session.scalars(select(Notification)).all()
-    sent = Counter(n.kind for n in notifications if n.status is NotificationStatus.SENT)
+    sent = Counter(n.kind for n in notifications if n.status in CONFIRMED_STATUSES)
     closed = [i for i in incidents if i.duration_seconds is not None]
     average = (
         timeutils.duration(timedelta(seconds=sum(i.duration_seconds for i in closed) / len(closed)))

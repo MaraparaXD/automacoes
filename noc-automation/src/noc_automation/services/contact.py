@@ -13,7 +13,13 @@ from noc_automation import timeutils
 from noc_automation.clock import Clock
 from noc_automation.config import Settings
 from noc_automation.db.models import Client, Incident, IncidentGroup, Interaction, Notification
-from noc_automation.domain.enums import ActionType, IncidentState, NotificationKind
+from noc_automation.domain.enums import (
+    AWAITING_DELIVERY,
+    CONFIRMED_STATUSES,
+    ActionType,
+    IncidentState,
+    NotificationKind,
+)
 from noc_automation.domain.enums import NotificationStatus as Status
 from noc_automation.domain.models import Cause
 from noc_automation.services.context import CycleContext, Journal
@@ -115,6 +121,10 @@ class ContactService:
                 reason = "a entrega da mensagem anterior não pôde ser confirmada"
                 self.manual_review(ctx, client, members, group, "DELIVERY_UNKNOWN", reason)
                 return
+            if notification.status in AWAITING_DELIVERY:
+                until = now + self.notifications.contact_retry
+                self.hold(ctx, members, until, "aguardando confirmação de entrega da mensagem")
+                return
             if notification.status is Status.SENDING or (
                 notification.next_attempt_at and notification.next_attempt_at > now
             ):
@@ -140,14 +150,14 @@ class ContactService:
             if notification.status is Status.CANCELLED:
                 notification.status = Status.PENDING
         self.notifications.dispatch(ctx, notification)
-        if notification.status is Status.SENT:
+        if notification.status in CONFIRMED_STATUSES:
             self.actions.process(ctx)
             log.info(
                 "Acompanhamento iniciado para %d host(s) de %s. Ticket a partir de %s.",
                 len(members),
                 client.name,
                 timeutils.full(
-                    notification.sent_at + self.settings.followup_threshold, self.settings.tz
+                    notification.delivered_at + self.settings.followup_threshold, self.settings.tz
                 ),
             )
 
@@ -180,7 +190,7 @@ class ContactService:
             select(Notification).where(
                 Notification.group_id == group.id,
                 Notification.kind == NotificationKind.CLIENT_CONTACT,
-                Notification.status == Status.SENT,
+                Notification.status.in_(CONFIRMED_STATUSES),
             )
         )
 
@@ -232,10 +242,10 @@ class ContactService:
         members = [i for i in notification.incidents if i.closed_at is None and not i.contact_id]
         if not members:
             return
-        if notification.status is Status.SENT:
+        if notification.status in CONFIRMED_STATUSES:
             for incident in members:
                 self._mark_contacted(ctx, incident, notification, self._sent_reason)
-            self._schedule_followup(ctx, notification, members, notification.sent_at)
+            self._schedule_followup(ctx, notification, members, notification.delivered_at)
             return
         error = notification.last_error
         exhausted = notification.attempts >= self.settings.contact_max_attempts
@@ -274,7 +284,7 @@ class ContactService:
         self._to_pending(incident, "elegível para contato")
         self.journal.transition(incident, S.CONTACTED, reason)
         incident.contact = contact
-        incident.contacted_at = contact.sent_at
+        incident.contacted_at = contact.delivered_at
         incident.next_attempt_at = None
         comment = self.messages.contact_comment(
             incident, incident.group.cause_label if incident.group else None, attached
@@ -289,7 +299,7 @@ class ContactService:
                 site=incident.host.site.name,
                 down_since=incident.down_since,
                 validated_at=incident.validated_at,
-                contacted_at=contact.sent_at,
+                contacted_at=contact.delivered_at,
                 channel=contact.channel,
                 comment=comment,
                 previous_tag=incident.previous_tag,
@@ -493,9 +503,11 @@ class ContactService:
             )
         followup.incidents = ready
         snapshots = [ctx.snapshot_of(i) for i in ready]
-        followup.body = self.messages.followup_alert(ready, snapshots, contact.sent_at, ctx.now)
+        followup.body = self.messages.followup_alert(
+            ready, snapshots, contact.delivered_at, ctx.now
+        )
         followup.ticket_suggestion = self.messages.ticket_suggestion(
-            ready, contact.sent_at, ctx.now
+            ready, contact.delivered_at, ctx.now
         )
         followup.status = Status.PENDING
         hours = timeutils.duration(self.settings.followup_threshold)
@@ -507,11 +519,11 @@ class ContactService:
         self.notifications.dispatch(ctx, followup)
 
     def _on_followup_settled(self, ctx: CycleContext, followup: Notification) -> None:
-        if followup.status is not Status.SENT:
+        if followup.status not in CONFIRMED_STATUSES:
             return
         for incident in followup.incidents:
             if incident.state is S.FOLLOWUP_REQUIRED:
                 self.journal.transition(
                     incident, S.FOLLOWUP_NOTIFIED, "analista avisado para abrir o ticket"
                 )
-                incident.followup_notified_at = followup.sent_at
+                incident.followup_notified_at = followup.delivered_at

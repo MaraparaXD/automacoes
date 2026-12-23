@@ -87,14 +87,36 @@ CLIENT_KINDS = frozenset({NotificationKind.CLIENT_CONTACT, NotificationKind.CLIE
 
 
 class NotificationStatus(StrEnum):
+    """Ciclo de vida de uma mensagem.
+
+    PENDING -> SENDING -> ACCEPTED (o provedor recebeu o pedido) -> SENT (saiu dos servidores
+    do provedor) -> DELIVERED (chegou ao aparelho) -> READ. Somente DELIVERED e READ confirmam
+    o contato; o aceite HTTP, por si só, não. FAILED e UNKNOWN encaminham para análise humana.
+    """
+
     SCHEDULED = "SCHEDULED"
     PENDING = "PENDING"
     SENDING = "SENDING"
     ACCEPTED = "ACCEPTED"
     SENT = "SENT"
+    DELIVERED = "DELIVERED"
+    READ = "READ"
     FAILED = "FAILED"
     UNKNOWN = "UNKNOWN"
     CANCELLED = "CANCELLED"
+
+
+# Estados em que o contato está confirmado.
+CONFIRMED_STATUSES = frozenset({NotificationStatus.DELIVERED, NotificationStatus.READ})
+# Estados em que o provedor aceitou a mensagem, mas a entrega ainda não foi confirmada.
+AWAITING_DELIVERY = frozenset({NotificationStatus.ACCEPTED, NotificationStatus.SENT})
+# Posição de cada estágio de entrega: um evento só avança, nunca retrocede.
+DELIVERY_RANK = {
+    NotificationStatus.ACCEPTED: 1,
+    NotificationStatus.SENT: 2,
+    NotificationStatus.DELIVERED: 3,
+    NotificationStatus.READ: 4,
+}
 
 
 class ActionType(StrEnum):
@@ -102,6 +124,7 @@ class ActionType(StrEnum):
     IND_ANALYST_NOTE = "IND_ANALYST_NOTE"
     IND_TAG_UPDATE = "IND_TAG_UPDATE"
     IND_RECOVERY_COMMENT = "IND_RECOVERY_COMMENT"
+    IND_CLIENT_REPLY = "IND_CLIENT_REPLY"
     IND_TAG_RESTORE = "IND_TAG_RESTORE"
 
 

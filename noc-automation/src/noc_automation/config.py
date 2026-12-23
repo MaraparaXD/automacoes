@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     validation_max_attempts: int = Field(3, ge=1)
     contact_retry_minutes: int = Field(5, ge=1)
     contact_max_attempts: int = Field(3, ge=1)
+    # Prazo para a Meta confirmar a entrega; depois disso a mensagem vai para análise humana
+    # e NUNCA é reenviada automaticamente.
+    delivery_confirmation_minutes: int = Field(30, ge=1)
+    # Alertas internos: tentativas antes de desistir e encaminhar para revisão humana.
+    alert_max_attempts: int = Field(3, ge=1)
     ind_retry_minutes: int = Field(2, ge=1)
     ind_max_attempts: int = Field(5, ge=1)
 
@@ -45,7 +50,7 @@ class Settings(BaseSettings):
     lock_lease_seconds: int = Field(300, ge=30)
 
     timezone: str = "America/Sao_Paulo"
-    company_name: str = "Empresa Exemplo"
+    company_name: str = "Empresa Fictícia"
     contact_tag: str = "Contato para o Zap"
 
     inventory_file: Path | None = None

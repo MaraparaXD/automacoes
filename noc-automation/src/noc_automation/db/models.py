@@ -256,7 +256,10 @@ class Notification(Base):
     scheduled_for: Mapped[datetime | None]
     next_attempt_at: Mapped[datetime | None]
     last_attempt_at: Mapped[datetime | None]
-    sent_at: Mapped[datetime | None]
+    sent_at: Mapped[datetime | None]  # quando o provedor aceitou (ou o simulado confirmou)
+    accepted_at: Mapped[datetime | None]
+    delivered_at: Mapped[datetime | None]  # primeira confirmação de entrega: marca o contato
+    read_at: Mapped[datetime | None]
     provider_message_id: Mapped[str | None] = mapped_column(String(200), index=True)
     last_error: Mapped[str | None] = mapped_column(Text)
     simulated: Mapped[bool] = mapped_column(default=True)
@@ -265,6 +268,39 @@ class Notification(Base):
     incidents: Mapped[list[Incident]] = relationship(
         secondary=notification_incidents, back_populates="notifications", order_by="Incident.id"
     )
+
+
+class ProviderEvent(Base):
+    """Evento do provedor (webhook) já autenticado, aguardando aplicação ao banco.
+
+    ``event_id`` é a chave de deduplicação: repetir o mesmo evento não tem efeito.
+    Nenhum telefone é guardado. O texto só existe nas mensagens recebidas do cliente (INBOUND).
+    """
+
+    __tablename__ = "provider_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(200), unique=True)
+    kind: Mapped[str] = mapped_column(String(20))  # STATUS ou INBOUND
+    provider_message_id: Mapped[str | None] = mapped_column(String(200), index=True)
+    status: Mapped[str | None] = mapped_column(String(30))
+    occurred_at: Mapped[datetime]
+    received_at: Mapped[datetime]
+    error_code: Mapped[str | None] = mapped_column(String(50))
+    error_title: Mapped[str | None] = mapped_column(String(300))
+    sender_hash: Mapped[str | None] = mapped_column(String(64))
+    text: Mapped[str | None] = mapped_column(String(1000))
+    processed_at: Mapped[datetime | None] = mapped_column(index=True)
+    outcome: Mapped[str | None] = mapped_column(String(100))
+
+
+class ConversationWindow(Base):
+    """Última mensagem recebida de um destinatário: abre a janela de 24 horas da Meta."""
+
+    __tablename__ = "conversation_windows"
+
+    recipient_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    last_inbound_at: Mapped[datetime]
 
 
 class Interaction(Base):

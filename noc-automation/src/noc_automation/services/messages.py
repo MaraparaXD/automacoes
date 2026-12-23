@@ -67,13 +67,22 @@ def _load(texts: dict[str, str], expected: list[str]) -> dict[str, str]:
     return {name: text.strip() for name, text in texts.items()}
 
 
+def format_phone(phone: str) -> str:
+    """Telefone legível: ``+55 (92) 99276-2711``. Outros formatos saem só com ``+`` e dígitos."""
+    digits = "".join(ch for ch in phone if ch.isdigit())
+    if digits.startswith("55") and len(digits) in (12, 13):
+        local = digits[4:]
+        return f"+55 ({digits[2:4]}) {local[:-4]}-{local[-4:]}"
+    return f"+{digits}"
+
+
 class MessageBuilder:
     def __init__(
         self, templates: MessageTemplates, settings: Settings, *, simulated: bool = True
     ) -> None:
         self.templates, self.settings, self.tz = templates, settings, settings.tz
         # O envio real só existe no laboratório, para um número de teste.
-        self.label = "[NOC-AUTO][SIMULAÇÃO]" if simulated else "[NOC-AUTO][TESTE]"
+        self.label = "[NOC-ATENDIMENTO][SIMULAÇÃO]" if simulated else "[NOC-ATENDIMENTO][TESTE]"
         self.channel = "WhatsApp simulado" if simulated else "WhatsApp (número de teste)"
 
     def client_message(
@@ -145,11 +154,21 @@ class MessageBuilder:
         at = incident.contacted_at
         verb = "Vinculado ao contato via" if attached else "Contato via"
         shared = f" Causa provável compartilhada: {shared_cause}." if shared_cause else ""
+        phone = f" com {format_phone(incident.client.phone)}" if incident.client else ""
         return (
             f"{self.label} Indisponibilidade identificada às "
             f"{timeutils.hm(incident.down_since, self.tz, at)}. Validações realizadas.{shared} "
-            f"{verb} {self.channel} às {timeutils.hm(at, self.tz)}. "
+            f"{verb} {self.channel}{phone} às {timeutils.hm(at, self.tz)}. "
             f"Aguardando retorno do cliente."
+        )
+
+    def client_reply_comment(self, incident: Incident, text: str, at: datetime) -> str:
+        """Resposta do cliente ao contato, com o telefone de quem respondeu."""
+        phone = f" ({format_phone(incident.client.phone)})" if incident.client else ""
+        reply = " ".join(text.split())[:500]
+        return (
+            f"{self.label} Resposta do cliente{phone} às {timeutils.hm(at, self.tz)}: "
+            f"\u201c{reply}\u201d"
         )
 
     def analyst_note(self, incident: Incident, reason: str, now: datetime) -> str:
@@ -171,7 +190,7 @@ class MessageBuilder:
                 f"DOWN desde: {timeutils.full(incident.down_since, self.tz)}",
                 f"Situação: {reason}",
                 "",
-                "A automação não fará contato nem emitirá o alerta de 5 horas.",
+                "A automação não fará contato nem emitirá o alerta de acompanhamento.",
                 "O acompanhamento fica com o analista responsável.",
             ]
         )

@@ -93,7 +93,7 @@ def incident(name: str, client_id: int = 1, host_type=HostType.GENERIC, down="20
     return SimpleNamespace(host=host, client_id=client_id, down_since=local(down))
 
 
-CLIENT = SimpleNamespace(id=1, code="X", name="Empresa Exemplo")
+CLIENT = SimpleNamespace(id=1, code="X", name="Empresa Fictícia")
 NOW = local("2026-03-10T14:45")
 
 
@@ -106,7 +106,7 @@ def test_generic_message_matches_the_specification(builder):
     cause = Cause(CauseType.HOST, "host srv", HostKey("s", "srv"))
     assert builder.client_message(CLIENT, cause, [incident("srv")], NOW) == (
         "Boa tarde, tudo bem?\n\n"
-        "Aqui é a equipe de monitoramento da Empresa Exemplo.\n\n"
+        "Aqui é a equipe de monitoramento da Empresa Fictícia.\n\n"
         "Identificamos que o monitoramento perdeu comunicação com o servidor srv desde as "
         "14h30.\n\n"
         "Poderiam verificar, por gentileza, se o equipamento está ligado e se houve alguma "

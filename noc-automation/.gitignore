@@ -23,3 +23,25 @@ htmlcov/
 # Editor
 .vscode/
 .idea/
+
+# Segredos e artefatos locais
+meta.txt
+acessovps.txt
+.env
+.env.*
+!.env.example
+whatsapp.env
+.backup-local-*/
+.venv-old-broken/
+.venv/
+data/
+logs/
+*.db
+.noc-automation/
+secrets/
+.tools/
+infra/ansible/inventory.yml
+infra/ansible/local.env
+infra/local/.build/
+
+.build/

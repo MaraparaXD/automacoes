@@ -56,24 +56,26 @@ def http_error(status, body, headers=None):
 
 
 def messenger(tmp_path, **clients):
-    return integracoes.MetaMessenger(CONFIG, clients, tmp_path / "enviadas.json")
+    ledger = integracoes.SendLedger(tmp_path / "ledger.db", "lab-real")
+    return integracoes.MetaMessenger(CONFIG, clients, ledger)
 
 
 def test_every_message_goes_to_the_test_number(meta, tmp_path):
-    channel = integracoes.MetaMessenger(
-        CONFIG, {"+5500900000001": "Cliente Teste 01"}, tmp_path / "enviadas.json"
+    client = messenger(tmp_path)
+    alerts = integracoes.MetaMessenger(
+        CONFIG, {}, client.ledger, label=integracoes.ALERT_LABEL, kind="noc-n1"
     )
-    channel.send("a", "+5500900000001", "corpo")
-    channel.send("b", "equipe-noc", "alerta")
+    client.send("a", "+5500900000001", "corpo")
+    alerts.send("b", "equipe-noc", "alerta")
     bodies = [json.loads(r.data) for r in meta.requests]
     assert {b["to"] for b in bodies} == {"5511900000000"}
-    assert bodies[0]["text"]["body"] == "*[TESTE] Para: Cliente Teste 01*\n\ncorpo"
-    assert bodies[1]["text"]["body"].startswith("*[TESTE] Para: NOC N1*")
+    assert bodies[0]["text"]["body"] == "[TESTE - NOC-ATENDIMENTO]\n\ncorpo"
+    assert bodies[1]["text"]["body"] == "[TESTE - NOC N1]\n\nalerta"
     assert meta.requests[0].full_url == (
         "https://graph.facebook.com/v27.0/123456789012345/messages"
     )
-    assert channel.lookup("a") is DeliveryStatus.ACCEPTED
-    assert channel.lookup("outra") is DeliveryStatus.UNKNOWN
+    assert client.lookup("a") is DeliveryStatus.ACCEPTED
+    assert client.lookup("outra") is DeliveryStatus.NOT_FOUND
 
 
 def test_message_content_cannot_override_the_test_destination(meta):
@@ -98,14 +100,12 @@ def test_rate_limit_honors_retry_after(meta):
     assert caught.value.retry_after.total_seconds() == 45
 
 
-def test_runtime_profiles_never_share_persistent_state_or_logs():
-    profiles = {
-        automacao.runtime_paths(whatsapp=whatsapp, comentar=comentar)
-        for whatsapp, comentar in ((False, False), (True, False), (False, True), (True, True))
-    }
-    assert len(profiles) == 4
-    assert len({data for data, _logs in profiles}) == 4
-    assert len({logs for _data, logs in profiles}) == 4
+def test_every_option_combination_of_the_same_environment_shares_state_and_ledger():
+    """Problema 02: --comentar não pode abrir um banco/razão separado do --whatsapp."""
+    real = {automacao.runtime_paths(whatsapp=True, comentar=c) for c in (False, True)}
+    offline = {automacao.runtime_paths(whatsapp=False, comentar=c) for c in (False, True)}
+    assert len(real) == 1 and len(offline) == 1
+    assert real != offline  # simulação nunca se mistura ao envio real
 
 
 @pytest.mark.parametrize(
@@ -174,6 +174,7 @@ def test_full_flow_with_authorized_whatsapp(lab, meta, tmp_path):
     lab.engine = build_engine(
         lab.settings, lab.clock, lab.database, lab.world, whatsapp=channel, alerts=channel
     )
+    assert channel.kind == "client"
     lab.down("srv-app01", ago=20)
     assert lab.cycle().errors == 0
     assert len(meta.requests) == 1

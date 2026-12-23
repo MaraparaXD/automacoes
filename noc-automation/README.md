@@ -3,12 +3,24 @@
 Automatiza a identificação, a validação, a comunicação e o acompanhamento de hosts indisponíveis
 monitorados pelo Checkmk. Roda em segundo plano, sem interface gráfica e sem API HTTP.
 
-> **Esta versão opera somente em simulação.** Nenhuma mensagem é enviada, nenhum sistema externo
-> é consultado e nenhuma variável de ambiente habilita operações reais. Todos os clientes, hosts e
+> **O pacote `noc_automation` opera somente em simulação.** Nenhuma variável de ambiente habilita
+> operações reais e o pacote não importa nenhum cliente de rede. As integrações reais (WhatsApp da
+> Meta, Checkmk, sondas, webhook) ficam fora dele, em [`infra/local`](infra/local/README.md) e
+> [`webhook/`](webhook/README.md), e só falam com um número de teste. Todos os clientes, hosts e
 > telefones são fictícios.
 
-Para ver a automação reagindo a um Checkmk de verdade, em Docker, use o
-[laboratório local](infra/local/README.md). Ele pode enviar as mensagens a um número de teste do WhatsApp.
+Para ver a automação reagindo a um Checkmk de verdade, em Docker, e enviar mensagens ao seu número
+de teste, use o [laboratório local](infra/local/README.md) e os atalhos `scripts/noc.ps1` (PowerShell)
+ou `scripts/noc.sh` (WSL).
+
+## Ciclo de vida de uma mensagem
+
+`PENDING → SENDING → ACCEPTED → SENT → DELIVERED → READ` (e `FAILED`/`UNKNOWN`). O aceite HTTP da
+Meta (`ACCEPTED`) **não** confirma o contato: só o primeiro evento `delivered`/`read` do webhook
+registra o contato, comenta no Checkmk, atualiza a tag e agenda o alerta de acompanhamento. Sem
+confirmação em `DELIVERY_CONFIRMATION_MINUTES`, a mensagem vai para análise humana e **nunca é
+reenviada automaticamente**. Registros antigos são migrados ao abrir o banco (`SENT` com
+identificador de mensagem vira `ACCEPTED`; sem identificador vira `DELIVERED`).
 
 ## Início rápido
 
@@ -80,6 +92,8 @@ Todas as opções estão em [`.env.example`](.env.example). As principais:
 | `CORRELATION_MIN_HOSTS` | 3 | Quedas simultâneas que caracterizam causa comum |
 | `INVENTORY_FILE` | vazio | Cadastro próprio de sites, clientes e hosts (TOML) |
 | `MESSAGE_TEMPLATES_FILE` | vazio | Textos próprios por tipo de host (TOML) |
+| `DELIVERY_CONFIRMATION_MINUTES` | 30 | Prazo para a Meta confirmar a entrega; depois, análise humana |
+| `ALERT_MAX_ATTEMPTS` | 3 | Tentativas de um alerta interno antes da revisão humana |
 
 Use como modelo os arquivos que acompanham o pacote:
 [`demo_inventory.toml`](src/noc_automation/resources/demo_inventory.toml) e
@@ -122,10 +136,14 @@ Telefones, senhas e tokens são mascarados nos dois destinos.
 ## Testes
 
 ```bash
+pip install -e '.[dev]'                  # inclui fastapi/uvicorn/httpx usados nos testes
 pytest                                   # suíte completa
 pytest --cov=noc_automation --cov-branch # com cobertura
-ruff check src tests
+ruff check src tests infra webhook && ruff format --check src tests infra webhook
 ```
+
+Verificações de segurança: `uvx bandit -r src webhook/src infra/local -x infra/local/.build` e
+`uvx pip-audit --path .venv/Lib/site-packages` (no Linux: `.venv/lib/python3.12/site-packages`).
 
 ## Documentação
 

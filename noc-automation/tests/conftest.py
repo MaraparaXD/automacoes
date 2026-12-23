@@ -25,7 +25,16 @@ def isolated(monkeypatch, tmp_path):
     def blocked(*_args, **_kwargs):
         raise AssertionError("teste tentou acessar a rede")
 
-    monkeypatch.setattr(socket.socket, "connect", blocked)
+    real_connect = socket.socket.connect
+
+    def loopback_only(self, address, *args, **kwargs):
+        # O asyncio do Windows monta um socketpair em 127.0.0.1 (usado pelo TestClient do
+        # FastAPI). Qualquer outro destino continua proibido.
+        if isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1"):
+            return real_connect(self, address, *args, **kwargs)
+        raise AssertionError("teste tentou acessar a rede")
+
+    monkeypatch.setattr(socket.socket, "connect", loopback_only)
     monkeypatch.setattr(socket, "getaddrinfo", blocked)
     for name in Settings.model_fields:
         monkeypatch.delenv(name.upper(), raising=False)
